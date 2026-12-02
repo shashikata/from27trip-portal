@@ -379,6 +379,59 @@ await test("参加者のカラー：管理者だけ書ける・ログインし�
   await assertFails(setDoc(doc(outsider(), "personColors/x"), { c: {} }));
 });
 
+// ----- v113 しおり
+await test("しおり：参加者は読める・書けるのは管理者だけ", async () => {
+  await assertSucceeds(setDoc(doc(admin(), "plans/k1"), { date: "2027-03-01", start: "09:00", end: "", title: "集合", place: "駅", note: "", createdAt: now, updatedAt: now }));
+  await assertSucceeds(getDoc(doc(alice(), "plans/k1")));
+  await assertSucceeds(getDocs(collection(bob(), "plans")));
+  await assertFails(getDocs(collection(carol(), "plans")));   // ほかの旅行の人
+  await assertFails(getDocs(collection(outsider(), "plans")));
+  await assertFails(setDoc(doc(alice(), "plans/k2"), { date: "2027-03-01", start: "10:00", title: "勝手に追加" }));
+  await assertFails(updateDoc(doc(bob(), "plans/k1"), { start: "11:00" }));
+  await assertFails(deleteDoc(doc(alice(), "plans/k1")));
+});
+
+// ----- v113 秘密指令
+await test("秘密指令：本人とターゲットだけ読める・決まった変え方しかできない", async () => {
+  const m = { uid: "alice", text: "◯◯さんとハイタッチする", target: "bob", points: 10, status: "open", targetSeen: null, createdAt: now };
+  await assertSucceeds(setDoc(doc(admin(), "missions/m1"), m));
+  await assertSucceeds(setDoc(doc(admin(), "missions/m2"), { ...m, uid: "bob", target: "alice" }));
+  await assertSucceeds(setDoc(doc(admin(), "missionPool/custom"), { added: ["◯◯さんに「最高」と言わせる"] }));
+  // 読む：本人だけ（ターゲットは「達成した」の前は読めない）
+  await assertSucceeds(getDoc(doc(alice(), "missions/m1")));
+  await assertFails(getDoc(doc(bob(), "missions/m1")));
+  await assertSucceeds(getDocs(query(collection(alice(), "missions"), where("uid", "==", "alice"))));
+  await assertFails(getDocs(collection(alice(), "missions")));                  // 全員分の一覧
+  await assertFails(getDocs(query(collection(bob(), "missions"), where("uid", "==", "alice"))));
+  await assertFails(getDoc(doc(alice(), "missionPool/custom")));               // 見本は管理者だけ
+  // 本人：中身・ポイント・ターゲットは変えられない。いきなり達成にもできない
+  await assertFails(updateDoc(doc(alice(), "missions/m1"), { text: "楽な指令" }));
+  await assertFails(updateDoc(doc(alice(), "missions/m1"), { points: 999 }));
+  await assertFails(updateDoc(doc(alice(), "missions/m1"), { status: "done" }));
+  await assertFails(updateDoc(doc(alice(), "missions/m1"), { status: "claimed", targetSeen: "carol", claimedAt: now })); // 別の人に確認を回す
+  await assertFails(updateDoc(doc(bob(), "missions/m1"), { status: "claimed", targetSeen: "bob", claimedAt: now }));    // 本人以外の「達成した」
+  await assertFails(updateDoc(doc(alice(), "missions/m1"), { status: "claimed", targetSeen: "bob", claimedAt: new Date(2020, 0, 1) })); // 時刻のすり替え
+  await assertSucceeds(updateDoc(doc(alice(), "missions/m1"), { status: "claimed", targetSeen: "bob", claimedAt: now }));
+  // ターゲット：読めるようになる。承認か「されていない」だけ。自分で承認しても達成にはならない
+  await assertSucceeds(getDoc(doc(bob(), "missions/m1")));
+  await assertSucceeds(getDocs(query(collection(bob(), "missions"), where("targetSeen", "==", "bob"))));
+  await assertFails(updateDoc(doc(alice(), "missions/m1"), { status: "approved", answeredAt: now }));  // 本人が自分で承認
+  await assertFails(updateDoc(doc(bob(), "missions/m1"), { status: "done", answeredAt: now }));
+  await assertFails(updateDoc(doc(bob(), "missions/m1"), { status: "approved", answeredAt: now, points: 50 }));
+  await assertSucceeds(updateDoc(doc(bob(), "missions/m1"), { status: "approved", answeredAt: now }));
+  await assertFails(updateDoc(doc(bob(), "missions/m1"), { status: "denied", answeredAt: now }));    // 返事は1回（確認待ちのときだけ）
+  await assertFails(deleteDoc(doc(alice(), "missions/m1")));
+  await assertFails(getDoc(doc(carol(), "missions/m1")));
+  await assertFails(setDoc(doc(alice(), "missions/m3"), { ...m, points: 100 }));                       // 参加者は配れない
+  // 「されていない」のあとは、本人がもう一度「達成した」を押せる
+  await assertSucceeds(updateDoc(doc(bob(), "missions/m2"), { status: "claimed", targetSeen: "alice", claimedAt: now }));
+  await assertSucceeds(updateDoc(doc(alice(), "missions/m2"), { status: "denied", answeredAt: now }));
+  await assertSucceeds(updateDoc(doc(bob(), "missions/m2"), { status: "claimed", targetSeen: "alice", claimedAt: now }));
+  // 管理者は確定できる
+  await assertSucceeds(updateDoc(doc(admin(), "missions/m1"), { status: "done", doneAt: now }));
+  await assertFails(updateDoc(doc(bob(), "missions/m1"), { status: "approved", answeredAt: now }));    // 確定のあとは変えられない
+});
+
 // ----- 人ごとに送ったお知らせの内容（暗証番号など）
 await test("人ごとの内容：本人だけ読める・参加者は書けない", async () => {
   await env.withSecurityRulesDisabled(async (ctx) => {

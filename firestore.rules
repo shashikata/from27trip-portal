@@ -24,6 +24,8 @@ rules_version = '2';
 //   旅行の一覧                : /profiles/{pid}（root は1つ目の旅行を表す）
 //   アカウントの一覧          : /accounts/{loginId}（旅行をまたいでアカウントを使い回すため）
 //   参加者の情報（全旅行で共通）: /personFields/{id}（項目）, /personInfo/{uid}（住所・大学など）
+//   しおり（v113）            : /plans/{id}（参加者全員が読める・管理者だけ書ける）
+//   秘密指令（v113）          : /missions/{id}（本人と、確認を頼まれたターゲットだけ読める）, /missionPool/custom（管理者だけ）
 //   参加者のカラー（全旅行で共通）: /personColors/all { c: { uid: "#RRGGBB" } }（全員が読める・管理者だけ書ける）
 //
 // 新しいコレクションを足したときは、下の READ_ALL か各ルールに追加しないと、参加者は読み書きできない（管理者はできる）
@@ -63,7 +65,7 @@ service cloud.firestore {
     function readAll(coll) {
       return coll in ['config', 'members', 'announcements', 'pointLogs', 'stats', 'quizAnswers', 'live',
         'quizSabo', 'quizBets', 'polls', 'votes', 'payments', 'expenses', 'checklists', 'locGroups', 'locations',
-        'mapPins', 'messages', 'files', 'fileChunks', 'assignments', 'games', 'gameLobbies'];
+        'mapPins', 'messages', 'files', 'fileChunks', 'assignments', 'games', 'gameLobbies', 'plans'];
     }
     // 1件ずつなら読めるもの（一覧は読めない）
     function getOnly(coll) {
@@ -86,7 +88,9 @@ service cloud.firestore {
         // 人ごとに送ったお知らせの内容（暗証番号など）は本人の分だけ
         || (coll == 'annPrivate' && resource.data.uid == me())
         // ゲームで配られた内容（役職・お題など）と、夜の行動・投票は本人の分だけ
-        || (coll in ['gameSecrets', 'gameActs'] && resource.data.uid == me());
+        || (coll in ['gameSecrets', 'gameActs'] && resource.data.uid == me())
+        // v113 秘密指令：自分の指令と、ターゲットとして確認を頼まれた指令だけ
+        || (coll == 'missions' && (resource.data.uid == me() || resource.data.get('targetSeen', null) == me()));
     }
 
     // ---- 参加者が書けるもの
@@ -287,8 +291,20 @@ service cloud.firestore {
     function canGet(pid, coll) {
       return isAdmin() || (isMember(pid) && (memberRead(coll) || getOnly(coll)));
     }
+    // v113 秘密指令：本人は「達成した」（まだ・されていない → 確認待ち。ターゲットが読めるようになる）、
+    //               ターゲットは「承認／されていない」（確認待ち → 承認済み・されていない）だけ。文・ターゲット・ポイントは変えられない
+    function missionWrite(coll) {
+      return coll == 'missions' && request.method == 'update' && (
+        (resource.data.uid == me() && resource.data.status in ['open', 'denied']
+          && changed().hasOnly(['status', 'targetSeen', 'claimedAt'])
+          && d().status == 'claimed' && d().targetSeen == resource.data.target && serverTime('claimedAt'))
+        || (resource.data.get('targetSeen', null) == me() && resource.data.status == 'claimed'
+          && changed().hasOnly(['status', 'answeredAt'])
+          && d().status in ['approved', 'denied'] && serverTime('answeredAt')));
+    }
+
     function canWrite(pid, coll, id) {
-      return isAdmin() || (isMember(pid) && memberWrite(pid, coll, id) && ownsBefore(coll));
+      return isAdmin() || (isMember(pid) && ((memberWrite(pid, coll, id) && ownsBefore(coll)) || missionWrite(coll)));
     }
     function canDelete(pid, coll) {
       return isAdmin() || (isMember(pid) && memberDelete(coll));

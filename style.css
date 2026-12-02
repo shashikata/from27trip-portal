@@ -4783,3 +4783,86 @@ body:has(> .lobby-fab.up) .shell.single .page { padding-bottom: calc(290px + env
 .pc-pick-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
 .pc-custom { display: inline-flex; align-items: center; gap: 8px; color: var(--label); font-size: 15px; cursor: pointer; }
 .pc-custom input[type=color] { width: 44px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; cursor: pointer; }
+
+/* ---------- v113 しおり ---------- */
+.summary-wrap { display: contents; }
+.plan-now { display: block; width: 100%; text-align: left; border: 1px solid var(--separator); background: var(--cell); color: var(--label); border-radius: 18px; padding: 12px 14px; margin: 0 0 14px; font: inherit; cursor: pointer; }
+.plan-now[hidden] { display: none; }
+.plan-now-head { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--label-2); margin-bottom: 6px; }
+.plan-now-head small { font-weight: 400; color: var(--label-3); margin-left: auto; font-size: 12px; }
+.plan-now-head .icon:last-child { width: 14px; height: 14px; }
+.plan-now-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 6px 0; }
+.plan-now-row + .plan-now-row { border-top: 1px solid var(--separator); }
+.plan-now-row.empty { grid-template-columns: 1fr; color: var(--label-2); font-size: 14px; }
+.plan-now-lab { min-width: 40px; text-align: center; font-size: 12px; font-weight: 800; border-radius: 999px; padding: 3px 8px; background: var(--fill); color: var(--label-2); }
+.plan-now-row.now .plan-now-lab { background: var(--accent); color: var(--on-accent); }
+.plan-now-main { min-width: 0; display: flex; flex-direction: column; }
+.plan-now-main b { font-size: 16px; overflow-wrap: anywhere; }
+.plan-now-main small { font-size: 12px; color: var(--label-2); overflow-wrap: anywhere; }
+.plan-now-left { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--label-2); }
+.plan-now-row.now .plan-now-left { color: var(--label); }
+
+.plan-wrap { display: flex; flex-direction: column; gap: 16px; margin-top: 8px; }
+.plan-day-head { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 15px; margin: 0 4px 6px; }
+.plan-today { font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: var(--accent); color: var(--on-accent); }
+.plan-list { list-style: none; margin: 0; padding: 0; background: var(--cell); border-radius: 14px; overflow: hidden; }
+.plan-item { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 12px 14px; }
+.plan-item + .plan-item, .plan-editbox { border-top: 1px solid var(--separator); }
+.plan-item.past { opacity: .5; }
+.plan-item.now { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.plan-time { display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
+.plan-time b { font-size: 16px; }
+.plan-time small { font-size: 12px; color: var(--label-2); }
+.plan-title { font-weight: 700; font-size: 15px; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.plan-badge { font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 999px; background: var(--accent); color: var(--on-accent); }
+.plan-place { display: flex; align-items: center; gap: 4px; font-size: 13px; color: var(--label-2); margin-top: 2px; overflow-wrap: anywhere; }
+.plan-place .icon { width: 13px; height: 13px; flex: none; }
+.plan-note { font-size: 13px; color: var(--label-2); margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plan-edit { align-self: center; white-space: nowrap; }
+.plan-editbox { list-style: none; padding: 10px 8px; background: var(--bg); }
+.plan-form .group { margin-bottom: 8px; }
+.plan-form-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 4px 4px 12px; }
+.plan-bulk { display: flex; flex-direction: column; gap: 8px; padding: 4px 4px 12px; }
+.plan-bulk-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.plan-tools { display: flex; justify-content: flex-end; margin: 4px; }
+
+/* ---------- v113 秘密指令 ---------- */
+.ms-now { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; border: 1px solid var(--separator); background: var(--cell); color: var(--label); border-radius: 18px; padding: 12px 14px; margin: 0 0 14px; font: inherit; cursor: pointer; }
+.ms-now[hidden] { display: none; }
+.ms-ic { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-size: 17px; font-weight: 800; background: var(--fill); color: var(--label); }
+.ms-now-main { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.ms-now-main b { font-size: 15px; }
+.ms-now-main small { font-size: 12px; color: var(--label-2); overflow-wrap: anywhere; }
+.ms-ask-badge { flex: none; font-size: 12px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: var(--accent); color: var(--on-accent); }
+.ms-now > .icon:last-child { flex: none; width: 14px; height: 14px; color: var(--label-3); }
+.ms-wrap { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+.ms-card, .ms-ask { padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.ms-ask { border: 1px solid var(--accent); }
+.ms-ask-head { font-weight: 800; font-size: 14px; }
+.ms-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ms-card-head small { color: var(--label-2); font-size: 12px; }
+.ms-text { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.45; overflow-wrap: anywhere; }
+.ms-card.st-done .ms-text, .ms-card.st-rejected .ms-text { color: var(--label-2); }
+.ms-st { flex: none; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: var(--fill); color: var(--label-2); white-space: nowrap; }
+.ms-st.st-claimed, .ms-st.st-approved { background: color-mix(in srgb, var(--accent) 30%, transparent); color: var(--label); }
+.ms-st.st-done { background: var(--accent); color: var(--on-accent); }
+.ms-st.st-denied, .ms-st.st-rejected { background: color-mix(in srgb, var(--red) 25%, transparent); color: var(--label); }
+.ms-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.ms-foot { margin: 6px 4px 0; }
+.ms-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; }
+.ms-row-main { min-width: 0; flex: 1 1 200px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ms-row-text { flex: 1 1 100%; font-size: 14px; overflow-wrap: anywhere; }
+.ms-person { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.ms-plist, .ms-poollist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ms-plist li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 14px; }
+.ms-plist .ms-row-text { flex: none; }
+.ms-poollist li { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; padding: 6px 0; border-bottom: 1px solid var(--separator); }
+.ms-poollist li span { min-width: 0; overflow-wrap: anywhere; }
+.ms-pool { max-height: 320px; overflow-y: auto; margin: 6px 0 10px; }
+.ms-admin .ms-btns { margin-top: 8px; }
+
+/* v113 クイズ：多数派・せーの */
+.q-edit .q-type { max-width: 60%; }
+.ql-crowd-rule { margin: 0 0 10px; text-align: center; font-size: 13px; }
+.pr-sync .ans small { font-size: 0.6em; opacity: 0.7; margin-left: 4px; }
+.op-correct small { display: block; margin-top: 4px; line-height: 1.5; }

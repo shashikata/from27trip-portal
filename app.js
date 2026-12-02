@@ -239,6 +239,9 @@ const S = {
   chatMsgs: new Map(),       // チャット：開いているチャットの全メッセージ
   expenses: new Map(),       // 立て替えと支払いの記録 expenses/{id}
   checklists: new Map(),     // チェックリストのセクション checklists/{id}
+  plans: new Map(),          // v113 しおり plans/{id}
+  missions: new Map(),       // v113 秘密指令 missions/{id}（参加者は自分の分と、確認を頼まれた分）
+  missionPool: null,         // v113 秘密指令の見本 missionPool/custom（管理者だけ）
   checks: new Map(),         // チェック checks/{listId}_{itemId}_{uid|shared}（参加者は自分の分と共有の分）
   payReports: new Map(),     // 参加者からの「送金しました」 payReports/{paymentId}_{uid}（参加者は自分の分だけ）
   quizzes: new Map(),        // 管理者：クイズ quizzes/{id}
@@ -405,6 +408,8 @@ function startAdmin() {
   if (pid === LOBBY) listen("videos", C("videos"), (s) => { if (s) S.videos = toMap(s); });
   if (pid === LOBBY) listen("archives", C("archives"), (s) => { if (s) S.archives = toMap(s); });
   listen("checklists", C("checklists"), (s) => { S.checklists = toMap(s); });
+  if (pid !== LOBBY) listen("plans", C("plans"), (s) => { if (s) S.plans = toMap(s); });
+  if (pid !== LOBBY) { listen("missions", C("missions"), (s) => { if (s) S.missions = toMap(s); }); listen("missionPool", D("missionPool", "custom"), (s) => { S.missionPool = s?.exists() ? s.data() : null; }); }
   listen("checks", C("checks"), (s) => { S.checks = toMap(s); });
   listen("locGroups", C("locGroups"), (s) => { if (s) S.locGroups = toMap(s); });
   listen("ptQrs", C("ptQrs"), (s) => { if (s) S.ptQrs = toMap(s); });
@@ -579,6 +584,13 @@ function startMemberData(uid) {
   if (!inLobby()) listenGames(uid);
   listen("expenses", C("expenses"), (s) => { if (s) S.expenses = toMap(s); });
   listen("checklists", C("checklists"), (s) => { if (s) S.checklists = toMap(s); });
+  if (!inLobby()) listen("plans", C("plans"), (s) => { if (s) S.plans = toMap(s); });
+  // 秘密指令は「自分の分」と「確認を頼まれた分」だけ（ルールで、ほかの人の指令は読めない）
+  if (!inLobby()) {
+    const mergeMissions = () => { S.missions = new Map([...(S.missionSrc?.mine ?? []), ...(S.missionSrc?.ask ?? [])]); };
+    listen("missionsMine", query(C("missions"), where("uid", "==", uid)), (s) => { if (s) { S.missionSrc = { ...S.missionSrc, mine: toMap(s) }; mergeMissions(); } });
+    listen("missionsAsk", query(C("missions"), where("targetSeen", "==", uid)), (s) => { if (s) { S.missionSrc = { ...S.missionSrc, ask: toMap(s) }; mergeMissions(); } });
+  }
   listen("locGroups", C("locGroups"), (s) => { if (s) S.locGroups = toMap(s); });
   // チェックは「自分の分」と「共有の分」だけ受け取る（全員分を受け取ると、項目数×人数分の読み取りになるため）
   const mergeChecks = () => { S.checks = new Map([...(S.checkSrc?.mine ?? []), ...(S.checkSrc?.shared ?? [])]); };
@@ -698,7 +710,7 @@ function resetProfileData() {
     members: new Map(), sets: new Map(), teams: new Map(), memberships: new Map(), memSrc: {}, acks: new Map(), notes: new Map(), locations: new Map(), locGroups: new Map(), ptQrs: new Map(), ptClaims: new Map(), attrDefs: new Map(), memberAttrs: new Map(), personFields: new Map(), personInfo: new Map(),
     annSrc: {}, logSrc: {}, meta: {}, tab: "home", stats: null, feedRaw: {}, annLimit: 50, logLimit: 80,
     quizzes: new Map(), pwChangedIds: null, live: null, quizAnswers: new Map(), quizSabo: new Map(), quizBets: new Map(),
-    lobbySrc: {}, msgSrc: {}, lobbyMembers: null, lobbyAnnRaw: null, polls: new Map(), votes: new Map(), pollTally: new Map(), payments: new Map(), payReports: new Map(), expenses: new Map(), extMembers: new Map(), extExpenses: new Map(), videos: new Map(), archives: new Map(), allocs: new Map(), allocCfg: null, futsal: null, matches: new Map(), pollReqs: new Map(), checklists: new Map(), checks: new Map(), checkSrc: {}, mapPins: new Map(), msgRecent: new Map(), chatMsgs: new Map(),
+    lobbySrc: {}, msgSrc: {}, lobbyMembers: null, lobbyAnnRaw: null, polls: new Map(), votes: new Map(), pollTally: new Map(), payments: new Map(), payReports: new Map(), expenses: new Map(), extMembers: new Map(), extExpenses: new Map(), videos: new Map(), archives: new Map(), allocs: new Map(), allocCfg: null, futsal: null, matches: new Map(), pollReqs: new Map(), checklists: new Map(), plans: new Map(), missions: new Map(), missionPool: null, missionSrc: {}, checks: new Map(), checkSrc: {}, mapPins: new Map(), msgRecent: new Map(), chatMsgs: new Map(),
   });
   QZ.answersKey = null;
   TALLY_ONCE.clear();
@@ -2199,10 +2211,14 @@ function memberHome({ compact = false } = {}) {
   filter.addEventListener("change", () => scheduleRender());
   const list = h("div", { class: "stack" });
   // 確定前ページにはポイントがないので、絞り込みは出さない
-  const el = h("div", null, sectionTitle("お知らせ", compact), inLobby() ? null : h("div", { class: "seg-wrap" }, filter), list);
+  const plan = compact || inLobby() ? null : planNowCard(); // v113 PC の参加者は、お知らせの上にしおりの「いま／次」と秘密指令
+  const mission = compact || inLobby() ? null : missionCard();
+  const el = h("div", null, sectionTitle("お知らせ", compact), plan?.el, mission?.el, inLobby() ? null : h("div", { class: "seg-wrap" }, filter), list);
   return {
     el,
     update() {
+      plan?.paint();
+      mission?.paint();
       const anns = filter.value === "pt" ? [] : merged(S.annSrc).map((a) => ({ type: "ann", at: ts(a.createdAt) || Date.now(), a }));
       const pts = filter.value === "ann" ? [] : merged(S.logSrc).map((l) => ({ type: "pt", at: ts(l.createdAt) || Date.now(), l }));
       const pinned = anns.filter((x) => x.a.pinned).sort((x, y) => y.at - x.at);
@@ -2301,10 +2317,16 @@ function memberPoints({ compact = false } = {}) {
 
 // 所持ポイントと、所属チームごとのチームポイントを小さなタイルで並べる
 function memberSummary() {
-  const el = h("div", { class: "summary" });
+  const tiles = h("div", { class: "summary" });
+  const plan = inLobby() ? null : planNowCard(); // v113 しおりの「いま／次」
+  const mission = inLobby() ? null : missionCard(); // v113 秘密指令
+  const el = h("div", { class: "summary-wrap" }, plan?.el, mission?.el, tiles);
   return {
     el,
     update() {
+      plan?.paint();
+      mission?.paint();
+      const el = tiles;
       const uid = S.user.uid;
       const tile = (label, value, color, sub) => h("div", { class: "tile", style: color ? `--c:${color}` : null },
         h("div", { class: "tile-label" }, color ? dot(color) : null, label),
@@ -2335,7 +2357,7 @@ function memberSummary() {
 
 // ---------------------------------------------------------------- 旅行（プロファイル）の管理
 
-const PROFILE_COLLECTIONS = ["config", "members", "teamSets", "teams", "memberships", "assignments", "announcements", "pointLogs", "acks", "notes", "locations", "stats", "quizzes", "quizAnswers", "live", "quizSabo", "quizBets", "mapPins", "polls", "votes", "payments", "payReports", "pwChanged", "messages", "chatImages", "expenses", "checklists", "checks", "locGroups", "ptQrs", "ptClaims", "attrDefs", "memberAttrs", "files", "fileChunks", "archives", "allocs", "dms", "pushSubs", "videos", "pollRequests", "boards", "matches", "annPrivate", "games", "gameSecrets", "gameActs", "gameLobbies", "playLogs"];
+const PROFILE_COLLECTIONS = ["config", "members", "teamSets", "teams", "memberships", "assignments", "announcements", "pointLogs", "acks", "notes", "locations", "stats", "quizzes", "quizAnswers", "live", "quizSabo", "quizBets", "mapPins", "polls", "votes", "payments", "payReports", "pwChanged", "messages", "chatImages", "expenses", "checklists", "checks", "plans", "missions", "missionPool", "locGroups", "ptQrs", "ptClaims", "attrDefs", "memberAttrs", "files", "fileChunks", "archives", "allocs", "dms", "pushSubs", "videos", "pollRequests", "boards", "matches", "annPrivate", "games", "gameSecrets", "gameActs", "gameLobbies", "playLogs"];
 
 const sortedProfiles = () => {
   const list = [...S.profiles.values()];
@@ -2496,7 +2518,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v112"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v113"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -2811,10 +2833,12 @@ function adminAnnouncements() {
   );
 
   const ongoing = adminOngoing();
-  const el = h("div", null, largeTitle("お知らせ"), ongoing.el, form, h("div", { class: "group-header standalone" }, "投稿済み"), list);
+  const plan = inLobby() ? null : planNowCard(); // v113 しおり（押すと編集）
+  const el = h("div", null, largeTitle("お知らせ"), plan?.el, ongoing.el, form, h("div", { class: "group-header standalone" }, "投稿済み"), list);
   return {
     el,
     update() {
+      plan?.paint();
       ongoing.update();
       pushCell.hidden = !S.pushWorker;
       refreshTarget();
@@ -5269,12 +5293,12 @@ const READ_SPEED = 6;        // 問題読みの速さ（文字/秒）の初期�
 // 妨害の種類を増やすときは、SABO_TYPES に1行足して、効果（effectOn を見ている所）を書く。
 // for はその妨害が使える問題の種類、needsTime は「4択・記述では制限時間がある問題だけ」。
 const SABO_TYPES = {
-  seal: { label: "封印", mark: "封", desc: "その問題に解答できなくなります", price: 10, for: ["choice", "text", "buzz", "order", "vote"], on: true },
-  time: { label: "時間短縮", mark: "短", desc: "解答できる時間が半分になります（早押しは入力時間が6秒から3秒になります）", price: 5, for: ["choice", "text", "buzz", "order", "vote"], needsTime: true, on: true },
-  blind: { label: "目隠し", mark: "隠", desc: "スマホに問題文と選択肢の文字が表示されなくなります", price: 3, for: ["choice", "text", "buzz", "order", "vote"], on: true },
-  late: { label: "出遅れ", mark: "遅", desc: "出題から5秒間は解答できません（早押しのボタンも押せません）", price: 4, for: ["choice", "text", "buzz", "order", "vote"], on: false },
+  seal: { label: "封印", mark: "封", desc: "その問題に解答できなくなります", price: 10, for: ["choice", "text", "buzz", "order", "vote", "maj", "sync"], on: true },
+  time: { label: "時間短縮", mark: "短", desc: "解答できる時間が半分になります（早押しは入力時間が6秒から3秒になります）", price: 5, for: ["choice", "text", "buzz", "order", "vote", "maj", "sync"], needsTime: true, on: true },
+  blind: { label: "目隠し", mark: "隠", desc: "スマホに問題文と選択肢の文字が表示されなくなります", price: 3, for: ["choice", "text", "buzz", "order", "vote", "maj", "sync"], on: true },
+  late: { label: "出遅れ", mark: "遅", desc: "出題から5秒間は解答できません（早押しのボタンも押せません）", price: 4, for: ["choice", "text", "buzz", "order", "vote", "maj", "sync"], on: false },
   shuffle: { label: "シャッフル", mark: "混", desc: "スマホの選択肢の並びがバラバラになり、色もすべて灰色になります", price: 3, for: ["choice"], on: false },
-  flip: { label: "逆さま", mark: "逆", desc: "スマホの問題と解答欄が上下逆さまに表示されます", price: 2, for: ["choice", "text", "buzz", "order", "vote"], on: false },
+  flip: { label: "逆さま", mark: "逆", desc: "スマホの問題と解答欄が上下逆さまに表示されます", price: 2, for: ["choice", "text", "buzz", "order", "vote", "maj", "sync"], on: false },
 };
 const SABO_KEYS = Object.keys(SABO_TYPES);
 const LATE_SEC = 5;
@@ -5440,7 +5464,11 @@ function settleBets(bets, rows, cfg) {
   }
   return out;
 }
-const QTYPE = { choice: "4択", text: "記述", buzz: "早押し", order: "並べ替え", vote: "投票当て" };
+const QTYPE = { choice: "4択", text: "記述", buzz: "早押し", order: "並べ替え", vote: "投票当て", maj: "多数派", sync: "せーの" };
+// 多数派（maj）：q.choices（2〜4個）から1つ選ぶ。正解はない。majMode "major" は いちばん多く選ばれた答えの人、"minor" は いちばん少なかった答えの人が正解
+//                （全部が同じ人数のときは、多数派も少数派もいないので全員×。全員が同じ答えのときは、多数派なら全員○・少数派なら全員×）
+// せーの（sync）：自由に書いた答えが、ほかの人とそろったら正解。syncMode "pair" は 2人以上そろった答えすべて、"top" は いちばん多かった答えだけ
+//                （ひらがな・カタカナ・全角半角・大文字小文字・空白の違いは同じとみなす。漢字とかなの違いなどは管理者が ○× で直す）
 // 並べ替え（order）：q.choices を「正しい順番」で登録しておき、スマホにはバラバラに出す。答えは元の番号の並び（正解は 0,1,2…）
 // 投票当て（vote） ：事前のアンケート（q.pollId）の結果が正解。voteMode "top" は1位を当てる、"rank" は上位 rankN 位までの順番を当てる、
 //                    "self" は自分の結果を当てる（selfKind "rank"＝自分の順位、"count"＝自分の票数。選択肢が参加者の名前のアンケートだけ）
@@ -5535,6 +5563,40 @@ const seqHits = (q, a) => seqMarks(q, a?.order).filter(Boolean).length;
 // 票数での順位（同じ票数は同じ順位）
 const voteRankOf = (r, k) => 1 + r.counts.filter((n) => n > r.counts[k]).length;
 
+// 多数派・せーの：みんなの答えで正解が決まる種類
+const isCrowd = (q) => q?.type === "maj" || q?.type === "sync";
+const syncKey = (t) => toHira(normAnswer(t));
+// みんなの答えの集計（発表のあとは、スマホにも q.answer として届く）
+function crowdResult(q, index) {
+  if (q?.answer && typeof q.answer === "object" && q.answer.crowd) return q.answer;
+  const answers = answersOf(index);
+  if (q.type === "maj") {
+    const texts = (q.choices ?? []).map((c) => c ?? "");
+    const counts = texts.map((_, k) => answers.filter((a) => a.choice === k).length);
+    const used = texts.map((_, k) => k).filter((k) => counts[k] > 0);
+    const vals = used.map((k) => counts[k]);
+    const max = Math.max(0, ...vals), min = Math.min(...vals);
+    const minor = q.majMode === "minor";
+    const win = used.length >= 2 && max !== min ? used.filter((k) => counts[k] === (minor ? min : max)) : used.length === 1 && !minor ? used : [];
+    return { crowd: true, mode: minor ? "minor" : "major", texts, counts, win, total: answers.filter((a) => typeof a.choice === "number").length };
+  }
+  const groups = new Map();
+  for (const a of answers) {
+    const k = syncKey(a.text);
+    if (!k) continue;
+    const g = groups.get(k) ?? { key: k, text: "", n: 0, uids: [], raw: {} };
+    const t = String(a.text).trim();
+    g.n++; g.uids.push(a.uid); g.raw[t] = (g.raw[t] ?? 0) + 1;
+    // 代表の表記：いちばん多く書かれた表記（同じ数なら先に出たもの）
+    if (!g.text || g.raw[t] > g.raw[g.text]) g.text = t;
+    groups.set(k, g);
+  }
+  for (const g of groups.values()) delete g.raw;
+  const list = [...groups.values()].sort((x, y) => y.n - x.n || x.key.localeCompare(y.key, "ja"));
+  const top = list[0]?.n ?? 0;
+  const win = list.filter((g) => g.n >= 2 && (q.syncMode !== "top" || g.n === top)).map((g) => g.key);
+  return { crowd: true, mode: q.syncMode === "top" ? "top" : "pair", groups: list, win, total: list.reduce((t, g) => t + g.n, 0) };
+}
 // 自動採点（早押しは管理者が判定するので null）
 function autoJudge(q, a) {
   if (!q || !a) return null;
@@ -5543,6 +5605,8 @@ function autoJudge(q, a) {
   if (isSeqType(q)) return Array.isArray(a.order) && a.order.length === seqLen(q) && seqHits(q, a) === seqLen(q);
   if (isSelfVote(q)) { const t = selfTruth(q, a.uid); return t == null ? null : a.num === t; }
   if (q.type === "vote") return typeof a.choice === "number" && voteResult(q).top.includes(a.choice);
+  if (q.type === "maj") return typeof a.choice === "number" ? crowdResult(q, a.index).win.includes(a.choice) : null;
+  if (q.type === "sync") return syncKey(a.text) ? crowdResult(q, a.index).win.includes(syncKey(a.text)) : null;
   return null;
 }
 // 早押しで時間切れ（6秒以内に送れなかった）は誤答扱い
@@ -5614,6 +5678,8 @@ function publicQuestion(q) {
     time: Number(q.time) || 0, points: Number(q.points ?? 10) || 0, phone: q.phone !== false, speed: Number(q.speed) || READ_SPEED,
     image: q.image ?? null,
   };
+  if (q.type === "maj") Object.assign(base, { choices: (q.choices ?? []).map((c) => c ?? ""), majMode: q.majMode === "minor" ? "minor" : "major" });
+  if (q.type === "sync") Object.assign(base, { syncMode: q.syncMode === "top" ? "top" : "pair" });
   if (q.type === "order") {
     const list = (q.choices ?? []).filter((c) => c !== undefined);
     const perm = shuffledIdx(list.length);
@@ -5625,7 +5691,8 @@ function publicQuestion(q) {
   return base;
 }
 // 発表のときに全員へ渡す正解（並べ替えは正しい順の文字、投票当ては集計結果）
-function revealAnswerOf(q) {
+function revealAnswerOf(q, index) {
+  if (isCrowd(q)) return index == null ? null : crowdResult(q, index);
   if (q?.type === "order") return { order: (q.choices ?? []).map((_, i) => i), texts: q.choices ?? [] };
   if (q?.type === "vote") return voteResult(q);
   return (isKanaQ(q) && !String(q.answer ?? "").trim() ? q.kana : q.answer) ?? null;
@@ -5634,6 +5701,19 @@ function revealAnswerOf(q) {
 function answerLabel(q, A) {
   if (A == null || A === "") return "";
   if (q?.type === "order") return (A.texts ?? []).join(" → ");
+  if (q?.type === "maj") {
+    if (typeof A !== "object") return "";
+    const nm = A.mode === "minor" ? "少数派" : "多数派";
+    if (!A.total) return "（回答がありません）";
+    if (!A.win?.length) return `${nm}なし（${A.mode === "minor" && A.counts.filter((n) => n > 0).length < 2 ? "全員が同じ答え" : "同じ人数"}）`;
+    return `${nm}：${A.win.map((k) => `${A.texts[k]}（${A.counts[k]}人）`).join("・")}`;
+  }
+  if (q?.type === "sync") {
+    if (typeof A !== "object") return "";
+    if (!A.total) return "（回答がありません）";
+    if (!A.win?.length) return "そろった答えはありません";
+    return `そろった答え：${A.groups.filter((g) => A.win.includes(g.key)).map((g) => `${g.text}（${g.n}人）`).join("・")}`;
+  }
   if (q?.type === "vote") {
     if (!A.total) return "（まだ投票がありません）";
     if (q.voteMode === "self") {
@@ -5663,6 +5743,7 @@ function answerTextOf(q, a) {
   if (isSeqType(q)) return (a.order ?? []).map((k) => texts[k] ?? "?").join(" → ");
   if (isSelfVote(q)) return typeof a.num === "number" ? `${a.num}${selfUnit(q, voteResult(q))}` : "?";
   if (q.type === "vote") return texts[a.choice] ?? "?";
+  if (q.type === "maj") return q.choices?.[a.choice] ?? "?";
   if (q.type === "choice") return `${CHOICE_MARKS[a.choice] ?? "?"}：${q.choices?.[a.choice] ?? ""}`;
   return a.text ?? "";
 }
@@ -5946,7 +6027,7 @@ function quizReveal(patch) {
   if (!qz) return;
   const first = L.phase !== "reveal";
   fire(updateDoc(liveRef(), {
-    phase: "reveal", answer: revealAnswerOf(qz.questions[L.index]),
+    phase: "reveal", answer: revealAnswerOf(qz.questions[L.index], L.index),
     ...(first ? { showAns: [], shown: [], answerShown: false, marks: arrayUnion({ i: L.index, k: "reveal", t: nowS() }) } : {}),
     ...patch,
   }));
@@ -6014,7 +6095,25 @@ function quizToPoints(qz) {
 const newQuestion = (type = "choice") => ({
   type, text: "", choices: ["", "", "", ""], answer: type === "choice" ? 0 : "", points: 10, time: type === "buzz" ? 0 : type === "order" || type === "vote" ? 30 : 20, penalty: 0, phone: true,
   ...(type === "order" ? { partial: false } : {}), ...(type === "vote" ? { pollId: null, voteMode: "top", rankN: 3, partial: false } : {}),
+  ...(type === "maj" ? { choices: ["", ""], majMode: "major" } : {}), ...(type === "sync" ? { choices: [], syncMode: "pair" } : {}),
 });
+// 多数派・せーのの見本のお題（編集画面の「見本から入れる」）
+const CROWD_SAMPLES = {
+  maj: [
+    ["目玉焼きにかけるのは？", ["しょうゆ", "ソース", "塩こしょう", "ケチャップ"]],
+    ["きのこの山とたけのこの里、好きなのは？", ["きのこの山", "たけのこの里"]],
+    ["朝ごはんは？", ["ごはん", "パン", "食べない"]],
+    ["旅行でいちばん楽しみなのは？", ["食べ物", "景色", "温泉", "買い物"]],
+    ["犬派？猫派？", ["犬", "猫"]],
+    ["夏と冬、好きなのは？", ["夏", "冬"]],
+    ["カレーの辛さは？", ["甘口", "中辛", "辛口"]],
+    ["寝るときの電気は？", ["真っ暗", "豆電球", "つけたまま"]],
+    ["からあげにレモンは？", ["かける", "かけない", "聞いてからかける"]],
+    ["旅行の荷物の準備は？", ["1週間前", "前日", "当日の朝"]],
+  ],
+  sync: ["「夏」といえば？", "「赤いもの」といえば？", "1〜10で好きな数字は？", "「旅行のおみやげ」といえば？", "「島」といえば？",
+    "コンビニで買うものといえば？", "「おにぎりの具」といえば？", "「白いもの」といえば？", "「動物」といえば？", "「朝ごはん」といえば？"],
+};
 
 function quizManager({ withTitle = true } = {}) {
   let editing = null;
@@ -6160,7 +6259,9 @@ function quizManager({ withTitle = true } = {}) {
     const paintQuestions = () => (sessWhoPainters = [], setKids(qList, d.sessions.map((sx, k) => sessionEditor(sx, k)),
       h("button", { class: "btn-small ghost add-session", onclick: () => { d.sessions.push(newSession(d.sessions.length)); touch(); paintQuestions(); } }, icon("plus"), "区切りを追加（B問題…）")));
     function questionEditor(q, i) {
-      const type = segmented(Object.entries(QTYPE).map(([value, label]) => ({ value, label })), q.type);
+      // 種類が7つあり、横並びのボタンではスマホの幅に入らないので選ぶ欄にする
+      const type = h("select", { class: "inline-select q-type", "aria-label": "問題の種類" }, Object.entries(QTYPE).map(([value, label]) => h("option", { value }, label)));
+      type.value = q.type;
       type.addEventListener("change", () => {
         q.type = type.value;
         if (q.type === "choice" && typeof q.answer !== "number") q.answer = 0;
@@ -6168,7 +6269,9 @@ function quizManager({ withTitle = true } = {}) {
         if (q.type === "buzz" && !q.time) q.time = 0;
         if (q.type === "order") { q.choices = (q.choices ?? []).filter((c) => String(c ?? "").trim()); while (q.choices.length < 3) q.choices.push(""); q.partial ??= false; }
         if (q.type === "vote") { q.pollId ??= null; q.voteMode ??= "top"; q.selfKind ??= "rank"; q.rankN ??= 3; q.partial ??= false; }
-        if (isSeqType(q) || q.type === "vote") { q.answer = ""; if (!q.time) q.time = 30; }
+        if (q.type === "maj") { q.choices = (q.choices ?? []).slice(0, 4).map((c) => c ?? ""); while (q.choices.length < 2) q.choices.push(""); q.majMode ??= "major"; }
+        if (q.type === "sync") q.syncMode ??= "pair";
+        if (isSeqType(q) || q.type === "vote" || isCrowd(q)) { q.answer = ""; if (!q.time) q.time = isCrowd(q) ? 20 : 30; }
         touch(); paintQuestions();
       });
       const text = h("textarea", { class: "plain", rows: "2", placeholder: "問題文" });
@@ -6200,6 +6303,19 @@ function quizManager({ withTitle = true } = {}) {
         inp.addEventListener("input", () => { onset(Number(inp.value) || 0); touch(); });
         return inp;
       };
+      // 見本のお題を選ぶと、問題文（多数派は選択肢も）を入れる
+      const crowdSample = (q) => {
+        const list = CROWD_SAMPLES[q.type] ?? [];
+        const sel = h("select", { class: "inline-select", "aria-label": "見本のお題" }, h("option", { value: "" }, "見本から入れる…"),
+          list.map((x, k) => h("option", { value: String(k) }, Array.isArray(x) ? x[0] : x)));
+        sel.addEventListener("change", () => {
+          const x = list[Number(sel.value)];
+          if (sel.value === "" || !x) return;
+          if (Array.isArray(x)) { q.text = x[0]; q.choices = [...x[1]]; } else q.text = x;
+          touch(); paintQuestions();
+        });
+        return field("見本のお題", sel);
+      };
       let body;
       if (q.type === "choice") {
         q.choices = [0, 1, 2, 3].map((k) => q.choices?.[k] ?? "");
@@ -6210,6 +6326,28 @@ function quizManager({ withTitle = true } = {}) {
           radio.addEventListener("change", () => { q.answer = k; touch(); });
           return h("label", { class: "choice-row" }, h("span", { class: "mark", style: `--c:${CHOICE_COLORS[k]}` }, CHOICE_MARKS[k]), inp, radio, h("span", { class: "radio-label" }, "正解"));
         }));
+      } else if (q.type === "maj") {
+        if (!Array.isArray(q.choices) || q.choices.length < 2) q.choices = ["", ""];
+        const mode = segmented([{ value: "major", label: "多数派の勝ち" }, { value: "minor", label: "少数派の勝ち" }], q.majMode === "minor" ? "minor" : "major");
+        mode.addEventListener("change", () => { q.majMode = mode.value; touch(); });
+        body = h("div", { class: "choice-edit" },
+          crowdSample(q),
+          h("div", { class: "cell" }, mode),
+          h("div", { class: "cell-sub q-hint" }, "正解はありません。締切のあと、いちばん多く（少数派の勝ちなら、いちばん少なく）選ばれた答えの人が正解です。同じ人数で並んだときは、多数派・少数派がいないので全員×になります。"),
+          q.choices.map((c, k) => {
+            const inp = h("input", { type: "text", value: c, placeholder: `選択肢 ${CHOICE_MARKS[k]}` });
+            inp.addEventListener("input", () => { q.choices[k] = inp.value; touch(); });
+            return h("label", { class: "choice-row" }, h("span", { class: "mark", style: `--c:${CHOICE_COLORS[k]}` }, CHOICE_MARKS[k]), inp,
+              q.choices.length > 2 ? h("button", { type: "button", class: "text-btn destructive", onclick: (e) => { e.preventDefault(); q.choices.splice(k, 1); touch(); paintQuestions(); } }, "削除") : null);
+          }),
+          q.choices.length < 4 ? h("button", { class: "btn-small ghost", onclick: () => { q.choices.push(""); touch(); paintQuestions(); } }, icon("plus"), "選択肢を追加") : null);
+      } else if (q.type === "sync") {
+        const mode = segmented([{ value: "pair", label: "2人以上で正解" }, { value: "top", label: "最多だけ正解" }], q.syncMode === "top" ? "top" : "pair");
+        mode.addEventListener("change", () => { q.syncMode = mode.value; touch(); });
+        body = h("div", { class: "group-body" },
+          crowdSample(q),
+          h("div", { class: "cell" }, mode),
+          h("div", { class: "cell-sub q-hint" }, "お題に合う答えを自由に書いてもらい、ほかの人と同じ答えなら正解です（例：「夏といえば？」→「すいか」が3人なら3人とも○）。「最多だけ正解」は、いちばん多くの人がそろえた答えだけを正解にします。ひらがな・カタカナ、全角・半角、大文字・小文字、空白の違いは同じとみなします。「西瓜」と「すいか」のような書き方の違いは、操作用の画面の ○× で直してください。"));
       } else if (q.type === "order") {
         if (!Array.isArray(q.choices)) q.choices = ["", "", ""];
         const partial = toggle(!!q.partial);
@@ -6295,7 +6433,7 @@ function quizManager({ withTitle = true } = {}) {
             h("button", { class: "icon-btn", title: "上へ", onclick: () => move(-1) }, "↑"),
             h("button", { class: "icon-btn", title: "下へ", onclick: () => move(1) }, "↓"),
             h("button", { class: "text-btn destructive", onclick: () => { d.questions.splice(i, 1); touch(); paintQuestions(); } }, "削除"))),
-        type, text, imgRow, body,
+        h("div", { class: "group-body" }, field("問題の種類", type)), text, imgRow, body,
         h("div", { class: "group-body q-nums" },
           d.sessions.length > 1 ? field("区切り", (() => {
             const sel = h("select", { class: "inline-select" }, d.sessions.map((x) => h("option", { value: x.id, selected: x.id === q.session }, x.name)));
@@ -6577,7 +6715,7 @@ function answerBar(L, qz) {
     const ansShown = a && isAnsShown(L, m.id);
     const pop = (revealed && a && firstTime(`chip:${L.seq}:${m.id}`)) || (ansShown && firstTime(`ansv:${L.seq}:${m.id}`)) || (a && !revealed && firstTime(`ans:${L.seq}:${m.id}`));
     const ansLabel = q.type === "choice" ? CHOICE_MARKS[a?.choice] ?? "?" : q.type === "text" ? a?.text
-      : isSeqType(q) ? `${seqHits(q, a)}/${seqLen(q)}` : q.type === "vote" ? answerTextOf(q, a) : rank ? `${rank}番` : "✓";
+      : isSeqType(q) ? `${seqHits(q, a)}/${seqLen(q)}` : q.type === "vote" || q.type === "maj" ? answerTextOf(q, a) : q.type === "sync" ? a?.text : rank ? `${rank}番` : "✓";
     const fx = effectOn(L, m.id);
     return h("div", { class: `pr-chip${a ? " done" : ""}${ok === true ? " ok" : ok === false ? " ng" : ""}${turn ? " turn" : ""}${pop ? " pop" : ""}${fx ? " fx" : ""}` },
       fx ? h("span", { class: "mk2", title: SABO_TYPES[fx]?.label }, SABO_TYPES[fx]?.mark ?? "!") : null,
@@ -6804,6 +6942,28 @@ function paintDisplay(P, L, qz, rem) {
       detail = revealed
         ? h("ol", { class: `pr-seq correct${firstTime(`so:${L.seq}`) ? " enter" : ""}` }, (q.choices ?? []).map((c, k) => h("li", { style: `--d:${k * 0.35}s` }, h("span", { class: "seq-no" }, k + 1), h("span", null, c))))
         : h("div", { class: "pr-seq-items" }, (L.q?.choices ?? []).map((c) => h("span", null, c)));
+    } else if (q.type === "maj") {
+      // 締切までは選択肢だけ。回答を全員に出したら人数の棒、正解を出したら勝った答えに色を付ける
+      const r = crowdResult(q, L.index);
+      const showN = L.phase === "reveal" && (L.showAns === "all" || revealed);
+      const max = Math.max(1, ...r.counts);
+      detail = showN
+        ? h("div", { class: `pr-vote${firstTime(`sm:${L.seq}`) ? " enter" : ""}` }, r.texts.map((c, k) => h("div", { class: `pr-vote-row${revealed && r.win.includes(k) ? " hit" : ""}`, style: `--d:${(r.texts.length - k) * 0.25}s` },
+          h("span", { class: "pr-vote-no" }, CHOICE_MARKS[k]), h("span", { class: "pr-vote-txt" }, c),
+          h("span", { class: "pr-vote-track" }, h("span", { style: `width:${(r.counts[k] / max) * 100}%` })), h("b", null, `${r.counts[k]}人`))))
+        : h("div", { class: "pr-seq-items" }, r.texts.map((c, k) => h("span", null, `${CHOICE_MARKS[k]} ${c}`)));
+    } else if (q.type === "sync" && L.phase === "reveal") {
+      // 同じ答えどうしをまとめて、人数の多い順に出す
+      const r = crowdResult(q, L.index);
+      const vis = (g) => g.uids.filter((u) => isAnsShown(L, u));
+      const rows = r.groups.filter((g) => vis(g).length);
+      detail = h("div", { class: `pr-texts pr-sync${firstTime(`sy:${L.seq}`) ? " enter" : ""}` }, rows.map((g) => {
+        // 色は ○× を出した人の判定で付ける（管理者が手で直した ○× も反映する。まとまりの中で分かれたら色なし）
+        const js = vis(g).filter((u) => isShown(L, u)).map((u) => answers.find((a) => a.uid === u)).filter(Boolean).map((a) => judged(q, a));
+        const ok = js.length && js.every((x) => x === true) ? true : js.length && js.every((x) => x === false) ? false : null;
+        return h("div", { class: `pr-text${ok === true ? " ok" : ok === false ? " ng" : ""}` },
+          h("div", { class: "who" }, vis(g).map(memberName).join("・")), h("div", { class: "ans" }, g.text, h("small", null, ` ×${g.n}`)));
+      }));
     } else if (q.type === "vote") {
       const r = voteResult(q);
       const n = q.voteMode === "rank" ? seqLen(q) : 0;
@@ -6823,7 +6983,8 @@ function paintDisplay(P, L, qz, rem) {
       readTextEl(L, `pr-text-q${firstTime(`dq:${L.seq}`) ? " enter" : ""}`),
       quizImgEl(q.image, "pr-qimg"),
       detail,
-      revealed && q.type !== "choice" && (q.answer || isKanaQ(q)) ? h("div", { class: `pr-answer${firstTime(`da:${L.seq}`) ? " enter" : ""}` }, "正解：", isKanaQ(q) && !String(q.answer ?? "").trim() ? q.kana : q.answer) : null);
+      revealed && isCrowd(q) && answerLabel(q, L.answer) ? h("div", { class: `pr-answer${firstTime(`da:${L.seq}`) ? " enter" : ""}` }, answerLabel(q, L.answer)) : null,
+      revealed && q.type !== "choice" && !isCrowd(q) && (q.answer || isKanaQ(q)) ? h("div", { class: `pr-answer${firstTime(`da:${L.seq}`) ? " enter" : ""}` }, "正解：", isKanaQ(q) && !String(q.answer ?? "").trim() ? q.kana : q.answer) : null);
   }
   const side = displaySide(L);
   setKids(P, head, effectRow(L), side ? h("div", { class: "pr-row" }, body, side) : body, L.phase === "lobby" || L.phase === "results" ? null : answerBar(L, qz));
@@ -6879,6 +7040,7 @@ function paintOperator(P, L, qz, rem) {
       h("div", { class: "op-next-text" }, nq.text || "（問題文なし）"),
       nq.type === "choice"
         ? h("div", { class: "op-next-sub" }, (nq.choices ?? []).map((c, k2) => `${CHOICE_MARKS[k2]} ${c}`).join("　"), "　→ 正解 ", CHOICE_MARKS[nq.answer] ?? "?")
+        : isCrowd(nq) ? h("div", { class: "op-next-sub" }, nq.type === "maj" ? `${(nq.choices ?? []).map((c, k2) => `${CHOICE_MARKS[k2]} ${c}`).join("　")}　→ ${nq.majMode === "minor" ? "少数派" : "多数派"}の勝ち` : `正解はみんなの答えで決まります（${nq.syncMode === "top" ? "いちばん多い答えだけ" : "2人以上そろえば正解"}）`)
         : h("div", { class: "op-next-sub" }, "正解：", (nq.type === "order" || nq.type === "vote" ? answerLabel(nq, revealAnswerOf(nq)) : nq.answer) || "（未設定）"),
       h("label", { class: "op-next-read" }, t, h("span", null, "問題を読む画面を表示する")));
   })() : null;
@@ -6900,7 +7062,7 @@ function paintOperator(P, L, qz, rem) {
       const ok = judged(q, a);
       const hasTurn = isBuzz && L.phase === "question" && L.turn?.uid === a.uid && ok !== false;
       const match = isBuzz && a.text && (isKanaQ(q) ? toHira(a.text) === kanaOf(q) : acceptedAnswers(q).includes(normAnswer(a.text)));
-      const shown = q.type !== "buzz" ? answerTextOf(q, a) + (isSeqType(q) ? `（${seqHits(q, a)}/${seqLen(q)}）` : "")
+      const shown = q.type !== "buzz" ? answerTextOf(q, a) + (isSeqType(q) ? `（${seqHits(q, a)}/${seqLen(q)}）` : q.type === "sync" && syncKey(a.text) ? `（同じ答え ${crowdResult(q, L.index).groups.find((g) => g.key === syncKey(a.text))?.n ?? 1}人）` : "")
         : buzzText(a) ? `「${buzzText(a)}」` : hasTurn ? (a.kanaIn ? `入力中「${a.kanaIn}…」` : "入力中…") : "待機";
       return h("div", { class: `cell op-ans${ok === true ? " ok" : ok === false ? " ng" : ""}${hasTurn ? " turn" : ""}` },
         order ? h("span", { class: "op-rank" }, i + 1) : null,
@@ -6929,7 +7091,13 @@ function paintOperator(P, L, qz, rem) {
           h("button", { class: "btn-small ghost", onclick: () => quizSetPhase(L.phase, { fullText: true }) }, "全文を表示")) : null,
         q.type === "choice" ? h("div", { class: "op-choices" }, (q.choices ?? []).map((c, k) =>
           h("div", { class: `op-choice${q.answer === k ? " correct" : ""}`, style: `--c:${CHOICE_COLORS[k]}` }, `${CHOICE_MARKS[k]} ${c}`))) : null,
-        isSeqType(q) || q.type === "vote" ? h("div", { class: "op-correct" }, "正解：", answerLabel(q, revealAnswerOf(q)) || "（アンケートを選んでください）",
+        isCrowd(q) ? (() => {
+          const r = crowdResult(q, L.index);
+          return h("div", { class: "op-correct" }, `いまの集計（${q.type === "maj" ? (q.majMode === "minor" ? "少数派の勝ち" : "多数派の勝ち") : q.syncMode === "top" ? "いちばん多い答えだけ" : "2人以上そろえば正解"}）　`, answerLabel(q, r),
+            q.type === "maj" ? h("small", null, r.texts.map((c, k) => `${CHOICE_MARKS[k]} ${c} ${r.counts[k]}人`).join("　")) : null,
+            q.type === "sync" && r.groups.length ? h("small", null, "答えのまとまり：", r.groups.map((g) => `${g.text} ${g.n}人`).join("・"), "（書き方の違いは ○× で直してください）") : null);
+        })()
+        : isSeqType(q) || q.type === "vote" ? h("div", { class: "op-correct" }, "正解：", answerLabel(q, revealAnswerOf(q)) || "（アンケートを選んでください）",
           q.type === "vote" ? h("small", null, `（アンケート「${S.polls.get(q.pollId)?.question ?? "なし"}」の今の集計）`) : null)
           : q.type !== "choice" ? h("div", { class: "op-correct" }, "正解：", q.answer || "（未設定）") : null,
         h("div", { class: "cell-sub" }, [
@@ -7039,7 +7207,7 @@ function quizWatchView(L, q) {
   const who = answerersAt(L, L.index);
   const total = who ? who.length : null;
   let mid = null;
-  if (q.type === "choice" || q.type === "vote" || isSeqType(q)) {
+  if (q.type === "choice" || q.type === "vote" || q.type === "maj" || isSeqType(q)) {
     mid = h("ol", { class: "ql-watch-ch" }, (q.choices ?? []).map((c, k) => h("li", { class: q.type === "choice" && A != null && A === k ? "ok" : null }, h("b", null, q.type === "choice" ? "ABCDEFGH"[k] ?? k + 1 : String(k + 1)), h("span", null, String(c)))));
   } else if (q.type === "buzz") {
     const cur = L.phase === "question" ? order.find((a) => a.uid === L.turn?.uid && judged(q, a) !== false) : null;
@@ -7058,7 +7226,7 @@ function quizWatchView(L, q) {
     q.phone !== false ? quizImgEl(q.image, "ql-qimg") : null,
     mid,
     h("div", { class: "ql-watch-stat" }, q.type === "buzz" ? `早押し ${got}人` : `回答 ${got}${total != null ? ` / ${total}` : ""}人`, ansOn && q.type !== "buzz" ? ` ・ 正解 ${okN}人` : ""),
-    ansOn && answerLabel(q, A) ? h("div", { class: "ql-ans" }, `正解：${answerLabel(q, A)}`) : null);
+    ansOn && answerLabel(q, A) ? h("div", { class: "ql-ans" }, `${isCrowd(q) ? "" : "正解："}${answerLabel(q, A)}`) : null);
 }
 
 // 早押しのボタンと解答欄（問題ごとに1回だけ作って使い回す）。
@@ -7214,6 +7382,8 @@ function ruleSlides(L) {
     types.has("text") ? h("div", { class: "sl-card" }, h("b", null, "記述"), "スマホに答えを入力して送信します。締切までは送り直せます。") : null,
     types.has("buzz") ? h("div", { class: "sl-card" }, h("b", null, "早押し"), `問題を読んでいる途中でも押せます。押した順に解答権が移り、${BUZZ_ANSWER_SEC}秒以内に答えを入力します。間違い・時間切れの場合は次の人に解答権が移ります（減点があります）。`) : null,
     types.has("order") ? h("div", { class: "sl-card" }, h("b", null, "並べ替え"), "バラバラに表示される項目を、正しいと思う順にタップして送信します。すべて合っていれば正解です（部分点がある問題もあります）。") : null,
+    types.has("maj") ? h("div", { class: "sl-card" }, h("b", null, "多数派"), "選択肢から1つ選びます。正解はなく、いちばん多く選ばれた答え（少数派の勝ちの問題は、いちばん少なかった答え）の人が正解です。") : null,
+    types.has("sync") ? h("div", { class: "sl-card" }, h("b", null, "せーの"), "お題に合う答えを書きます。ほかの人と同じ答えなら正解です。みんなとそろいそうな答えを考えましょう。") : null,
     types.has("vote") ? h("div", { class: "sl-card" }, h("b", null, "投票当て"), "事前のアンケートの結果を当てます。1位を選ぶ問題、上位の順番をタップで並べる問題、自分の順位や票数を答える問題があります。") : null) });
   const sb = L.sabo;
   if (sb?.on) {
@@ -7575,7 +7745,16 @@ function paintMemberQuiz(full = true) {
         style: `--c:${gray ? "#8E8E93" : CHOICE_COLORS[k]};--d:${i * 70}ms`, disabled: locked,
         onpointerdown: (e) => { e.preventDefault(); quizAnswer({ choice: k }); },
       }, gray ? null : h("span", { class: "mark" }, CHOICE_MARKS[k]), q.phone !== false && !blind ? h("span", { class: "txt" }, q.choices?.[k] ?? "") : gray ? h("span", { class: "txt" }, "？") : null)));
-    } else if (q.type === "text") {
+    } else if (q.type === "maj") {
+      // 多数派：選択肢のボタン。発表したら人数と、勝った答えに印を出す
+      const A = answerVisible(L) ? L.answer : null;
+      input = h("div", null,
+        h("div", { class: "ql-sub ql-crowd-rule" }, q.majMode === "minor" ? "少数派の勝ち：いちばん少なかった答えが正解" : "多数派の勝ち：いちばん多かった答えが正解"),
+        h("div", { class: "ql-options" }, (q.choices ?? []).map((c, k) => h("button", {
+          class: `ql-option${mine?.choice === k ? " picked" : ""}${A?.win?.includes(k) ? " correct" : ""}`, disabled: locked,
+          onclick: () => quizAnswer({ choice: k }),
+        }, blind ? CHOICE_MARKS[k] : c, A ? h("small", null, `${A.counts?.[k] ?? 0}人`) : null))));
+    } else if (q.type === "text" || q.type === "sync") {
       const key = `${L.seq}`;
       let ta = QZ.textDraft.get(key);
       if (!ta) {
@@ -7587,6 +7766,10 @@ function paintMemberQuiz(full = true) {
       ta.disabled = locked;
       input = h("div", { class: "ql-textbox" }, ta,
         h("button", { class: "ql-send", disabled: locked, onclick: () => { if (ta.value.trim()) quizAnswer({ text: ta.value.trim() }); } }, mine ? "送り直す" : "送信"));
+      if (q.type === "sync") {
+        ta.placeholder = "みんなとそろいそうな答え";
+        input = h("div", null, h("div", { class: "ql-sub ql-crowd-rule" }, q.syncMode === "top" ? "せーの：いちばん多かった答えが正解" : "せーの：ほかの人と同じ答えなら正解"), input);
+      }
     } else if (isSelfVote(q)) {
       // 自分を当てる：順位はボタン、票数は数字を入れて送る
       const A = answerVisible(L) ? L.answer : null;
@@ -7625,7 +7808,7 @@ function paintMemberQuiz(full = true) {
       input = buzzPanel(L);
     }
     const status = q.type === "buzz" ? (L.phase === "closed" ? "締め切りました。正解発表を待っています…" : "") : L.phase === "question"
-      ? (mine ? (q.type === "choice" || q.type === "vote" ? "回答しました（締切まで変えられます）" : q.type === "text" || isSeqType(q) ? "送信しました（締切まで送り直せます）" : "") : rem === 0 ? "時間切れ" : "")
+      ? (mine ? (q.type === "choice" || q.type === "vote" || q.type === "maj" ? "回答しました（締切まで変えられます）" : q.type === "text" || q.type === "sync" || isSeqType(q) ? "送信しました（締切まで送り直せます）" : "") : rem === 0 ? "時間切れ" : "")
       : L.phase === "closed" ? "締め切りました。正解発表を待っています…" : "";
     body = h("div", { class: "ql-q" },
       effectBanner(L),
@@ -7639,7 +7822,7 @@ function paintMemberQuiz(full = true) {
         myShown ? markSvg(verdict, firstTime(`me:${L.seq}:${verdict}`), "mark-phone") : null,
         h("div", { class: "ql-vtext" }, !myShown ? "発表を待っています…" : verdict === true ? "正解！" : verdict === false ? (partialHits ? `おしい！ ${partialHits}/${seqLen(q)}` : "不正解…") : mine ? "判定を待っています" : "未回答"),
         myShown && partialHits && verdict === false && q.partial ? h("div", { class: "ql-sub" }, `部分点 ${Math.floor(((Number(q.points) || 0) * partialHits) / seqLen(q))}点`) : null,
-        answerVisible(L) && q.type !== "choice" && answerLabel(q, L.answer) ? h("div", { class: "ql-ans" }, `正解：${answerLabel(q, L.answer)}`) : null) : null);
+        answerVisible(L) && q.type !== "choice" && answerLabel(q, L.answer) ? h("div", { class: "ql-ans" }, `${isCrowd(q) ? "" : "正解："}${answerLabel(q, L.answer)}`) : null) : null);
   }
   setKids(el, head, timer, body, panels);
   el.scrollTop = scroll;
@@ -8754,6 +8937,458 @@ function checklistMember({ compact = false } = {}) {
     },
   };
 }
+
+// ---------------------------------------------------------------- v113 しおり（タイムテーブル）
+//
+//   plans/{自動}  { date: "YYYY-MM-DD", start: "HH:MM", end: "HH:MM" | "", title, place, note, createdAt, updatedAt }
+//   参加者は全員読める。書けるのは管理者だけ。時刻は端末の時計（旅行先の時刻）で比べる
+const PLAN_RE_D = /^\d{4}-\d{2}-\d{2}$/;
+const PLAN_RE_T = /^([01]\d|2[0-3]):[0-5]\d$/;
+const PLAN_MAX = { title: 60, place: 60, note: 300 };
+function planAt(date, t) {
+  if (!PLAN_RE_D.test(date ?? "") || !PLAN_RE_T.test(t ?? "")) return NaN;
+  const [y, mo, d] = date.split("-").map(Number);
+  const [hh, mm] = t.split(":").map(Number);
+  return new Date(y, mo - 1, d, hh, mm).getTime();
+}
+const planOk = (p) => PLAN_RE_D.test(p?.date ?? "") && PLAN_RE_T.test(p?.start ?? "") && !!String(p?.title ?? "").trim();
+const sortedPlans = () => [...(S.plans?.values() ?? [])].filter(planOk)
+  .sort((a, b) => planAt(a.date, a.start) - planAt(b.date, b.start) || ts(a.createdAt) - ts(b.createdAt));
+// 終わりの時刻：決めてあればそれ（始まりより前なら日をまたぐ）。なければ同じ日の次の予定の始まり。それもなければ始まりから1時間
+function planEndAt(p, list) {
+  const s = planAt(p.date, p.start);
+  if (PLAN_RE_T.test(p.end ?? "")) { const e = planAt(p.date, p.end); return e > s ? e : e + 86400000; }
+  const nx = list.find((x) => x.date === p.date && planAt(x.date, x.start) > s);
+  return nx ? planAt(nx.date, nx.start) : s + 3600000;
+}
+function planNowNext(now = nowS()) {
+  const list = sortedPlans();
+  let cur = null, next = null;
+  for (const p of list) {
+    const s = planAt(p.date, p.start);
+    if (s <= now && now < planEndAt(p, list)) cur = p; // 重なっているときは、あとから始まった方
+    if (s > now && !next) next = p;
+  }
+  return { list, cur, next };
+}
+const PLAN_WD = "日月火水木金土";
+const planYmd = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+function planDayLabel(date) {
+  const [y, m, d] = date.split("-").map(Number);
+  return `${m}月${d}日（${PLAN_WD[new Date(y, m - 1, d).getDay()]}）`;
+}
+// 残り時間（例：12分・1時間5分・2日）
+function planLeft(ms) {
+  const m = Math.max(0, Math.ceil(ms / 60000));
+  if (m < 60) return `${m}分`;
+  const hr = Math.floor(m / 60);
+  if (hr < 24) return `${hr}時間${m % 60 ? `${m % 60}分` : ""}`;
+  return `${Math.floor(hr / 24)}日`;
+}
+const planTime = (p) => `${p.start}${PLAN_RE_T.test(p.end ?? "") ? `〜${p.end}` : ""}`;
+const planLine = (p) => [planDayLabel(p.date), planTime(p), p.title, p.place ? `（${p.place}）` : ""].join(" ");
+
+// 開いている「いま／次」の欄は、時刻が進むので30秒ごとに描き直す（中身が変わったときだけ書き換える）
+const PLAN_CARDS = new Set();
+setInterval(() => { for (const c of PLAN_CARDS) { if (c.el.isConnected) c.paint(); else PLAN_CARDS.delete(c); } }, 30000);
+
+// 「いま／次」の欄（押すとしおりを開く）。管理者はまだ予定がなくても出す（ここから作り始めるため）
+function planNowCard() {
+  const el = h("button", { type: "button", class: "plan-now", hidden: true, onclick: () => openSheet(PLAN_TAB) });
+  let sig = null;
+  const c = {
+    el,
+    paint() {
+      const now = nowS();
+      const { list, cur, next } = planNowNext(now);
+      const curLeft = cur ? planLeft(planEndAt(cur, list) - now) : "";
+      const nextLeft = next ? planLeft(planAt(next.date, next.start) - now) : "";
+      const s = JSON.stringify([list.length, S.isAdmin, cur && [cur.id, cur.title, cur.place, planTime(cur)], next && [next.id, next.title, next.place, next.date, planTime(next)], curLeft, nextLeft]);
+      if (s === sig) return;
+      sig = s;
+      el.hidden = !list.length && !S.isAdmin;
+      if (el.hidden) return;
+      const row = (lab, p, sub, cls) => h("div", { class: `plan-now-row ${cls}` },
+        h("span", { class: "plan-now-lab" }, lab),
+        h("span", { class: "plan-now-main" }, h("b", null, p.title), h("small", null, [p.date === planYmd(now) ? planTime(p) : `${planDayLabel(p.date)} ${planTime(p)}`, p.place].filter(Boolean).join(" ・ "))),
+        h("span", { class: "plan-now-left" }, sub));
+      setKids(el,
+        h("div", { class: "plan-now-head" }, icon("clock"), h("span", null, "しおり"), h("small", null, S.isAdmin ? "押すと編集" : "押すと全部見られます"), icon("chevron")),
+        cur ? row("いま", cur, `残り${curLeft}`, "now") : null,
+        next ? row("次", next, `あと${nextLeft}`, "next") : null,
+        !list.length ? h("div", { class: "plan-now-row empty" }, h("span", { class: "plan-now-main" }, "まだ予定がありません。押すと追加できます")) : null,
+        list.length && !cur && !next ? h("div", { class: "plan-now-row empty" }, h("span", { class: "plan-now-main" }, "予定はすべて終わりました")) : null);
+    },
+    update() { c.paint(); },
+  };
+  PLAN_CARDS.add(c);
+  return c;
+}
+
+// しおりの一覧（日ごと）。admin のときは各行に「編集」
+function planListEl(list, now, { onEdit, editing } = {}) {
+  const days = new Map();
+  for (const p of list) { if (!days.has(p.date)) days.set(p.date, []); days.get(p.date).push(p); }
+  const { cur } = planNowNext(now);
+  return [...days].map(([date, ps]) => h("section", { class: "plan-day" },
+    h("div", { class: "plan-day-head" }, planDayLabel(date), date === planYmd(now) ? h("span", { class: "plan-today" }, "今日") : null),
+    h("ol", { class: "plan-list" }, ps.map((p) => {
+      const past = planEndAt(p, list) <= now;
+      return h("li", { class: `plan-item${cur?.id === p.id ? " now" : ""}${past ? " past" : ""}`, "data-plan": p.id },
+        h("div", { class: "plan-time" }, h("b", null, p.start), PLAN_RE_T.test(p.end ?? "") ? h("small", null, `〜${p.end}`) : null),
+        h("div", { class: "plan-body" },
+          h("div", { class: "plan-title" }, cur?.id === p.id ? h("span", { class: "plan-badge" }, "いま") : null, p.title),
+          p.place ? h("div", { class: "plan-place" }, icon("pin"), p.place) : null,
+          p.note ? h("div", { class: "plan-note" }, p.note) : null),
+        onEdit ? h("button", { type: "button", class: "text-btn plan-edit", onclick: () => onEdit(p) }, editing === p.id ? "閉じる" : "編集") : null);
+    }))));
+}
+
+// 参加者：しおりを見る
+function planMember() {
+  const body = h("div", { class: "plan-wrap" });
+  let sig = null;
+  return {
+    el: h("div", null, body),
+    update() {
+      const now = nowS();
+      const list = sortedPlans();
+      const { cur } = planNowNext(now);
+      const s = JSON.stringify([list.map((p) => [p.id, p.date, p.start, p.end, p.title, p.place, p.note]), cur?.id, Math.floor(now / 60000)]);
+      if (s === sig) return;
+      sig = s;
+      setKids(body, list.length ? planListEl(list, now) : emptyState("clock", "まだありません", "管理者が日程を入れると、ここに表示されます。"));
+    },
+  };
+}
+
+// 管理者：予定を1件入れる・直す欄
+function planForm(p, done) {
+  const today = planYmd(nowS());
+  const date = h("input", { type: "date", class: "plain", value: p?.date ?? (sortedPlans().at(-1)?.date ?? today), "aria-label": "日付" });
+  const start = h("input", { type: "time", class: "plain", value: p?.start ?? "", "aria-label": "始まり" });
+  const end = h("input", { type: "time", class: "plain", value: p?.end ?? "", "aria-label": "終わり（なくてもよい）" });
+  const title = h("input", { type: "text", class: "plain", maxlength: String(PLAN_MAX.title), placeholder: "例：ロビーに集合", value: p?.title ?? "" });
+  const place = h("input", { type: "text", class: "plain", maxlength: String(PLAN_MAX.place), placeholder: "例：ホテルのロビー", value: p?.place ?? "" });
+  const note = h("textarea", { class: "plain", rows: "2", maxlength: String(PLAN_MAX.note), placeholder: "メモ（持ち物など）" });
+  note.value = p?.note ?? "";
+  const push = toggle(false);
+  const save = h("button", { type: "button", class: "btn-filled" }, p ? "変更を保存" : "追加");
+  const del = p ? h("button", { type: "button", class: "text-btn destructive" }, "この予定を消す") : null;
+  save.addEventListener("click", () => guard(save, async () => {
+    const v = { date: date.value, start: start.value, end: end.value || "", title: title.value.trim().slice(0, PLAN_MAX.title), place: place.value.trim().slice(0, PLAN_MAX.place), note: note.value.trim().slice(0, PLAN_MAX.note) };
+    if (!PLAN_RE_D.test(v.date)) return toast("日付を入れてください", true);
+    if (!PLAN_RE_T.test(v.start)) return toast("始まりの時刻を入れてください", true);
+    if (v.end && !PLAN_RE_T.test(v.end)) return toast("終わりの時刻が正しくありません", true);
+    if (!v.title) return toast("内容を入れてください", true);
+    const before = p ? planLine(p) : null;
+    if (p) await updateDoc(D("plans", p.id), { ...v, updatedAt: serverTimestamp() });
+    else await addDoc(C("plans"), { ...v, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+    toast(p ? "保存しました" : "追加しました");
+    const after = planLine(v);
+    if (push.checked) openPushDialog({ title: p ? "しおりが変わりました" : "しおりに予定が増えました", body: p && before !== after ? `${before}\n→ ${after}` : after });
+    if (!p) { title.value = ""; place.value = ""; note.value = ""; start.value = v.end || ""; end.value = ""; push.checked = false; }
+    done?.();
+  }));
+  del?.addEventListener("click", () => {
+    if (!confirm(`「${p.title}」（${planDayLabel(p.date)} ${planTime(p)}）を消しますか？`)) return;
+    const line = planLine(p);
+    fire(deleteDoc(D("plans", p.id)), "消しました");
+    if (push.checked) openPushDialog({ title: "しおりの予定がなくなりました", body: `${line}\n（取りやめ）` });
+    done?.();
+  });
+  const pushCell = field("保存したら通知を送る", push);
+  const pushNote = S.pushWorker ? "オンにすると、保存のあとに通知の文面を確かめる画面が出ます（文面を直してから送れます）。小さな直しなら、オフのままにしてください。"
+    : "通知を送るには、先に「設定」で通知の中継先（Worker の URL）を入れてください。";
+  if (!S.pushWorker) push.disabled = true;
+  return h("div", { class: "plan-form" }, group(null, [
+    field("日付", date),
+    field("始まり", start), field("終わり（なくてもよい）", end),
+    field("内容", title), field("場所", place), h("div", { class: "cell" }, note), pushCell,
+  ], pushNote), h("div", { class: "plan-form-btns" }, save, del));
+}
+
+// まとめて入れる（1行に1件。例：3/1 14:30-15:00 ロビーに集合 @ホテルのロビー）
+function planParse(text, year) {
+  const ok = [], bad = [];
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.normalize("NFKC").trim();
+    if (!line) continue;
+    const m = /^(\d{1,2})[/月.-](\d{1,2})日?\s+(\d{1,2}):(\d{2})(?:\s*[-~〜]\s*(\d{1,2}):(\d{2}))?\s+(.+)$/.exec(line);
+    if (!m) { bad.push(raw.trim()); continue; }
+    const [, mo, d, h1, m1, h2, m2, rest] = m;
+    const pad = (x) => String(x).padStart(2, "0");
+    // 年：「自動」なら今年。ただし30日より前に過ぎた日付なら来年（12月に3月の旅行を入れるとき）
+    const today = new Date(nowS());
+    const y = year === "auto" ? (new Date(today.getFullYear(), Number(mo) - 1, Number(d)) < new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30) ? today.getFullYear() + 1 : today.getFullYear()) : Number(year);
+    const date = `${y}-${pad(mo)}-${pad(d)}`, start = `${pad(h1)}:${m1}`, end = h2 ? `${pad(h2)}:${m2}` : "";
+    const [t, ...pl] = rest.split(/\s*@\s*/);
+    const v = { date, start, end, title: t.trim().slice(0, PLAN_MAX.title), place: pl.join("@").trim().slice(0, PLAN_MAX.place), note: "" };
+    const dt = new Date(y, Number(mo) - 1, Number(d));
+    if (dt.getMonth() !== Number(mo) - 1 || !PLAN_RE_T.test(start) || (end && !PLAN_RE_T.test(end)) || !v.title) { bad.push(raw.trim()); continue; }
+    ok.push(v);
+  }
+  return { ok, bad };
+}
+
+// 管理者：しおりを作る・直す
+function planAdmin() {
+  const body = h("div", { class: "plan-wrap" });
+  const PE = { editing: null };
+  let sig = null;
+  const addBox = h("div");
+  addBox.append(planForm(null, () => { sig = null; }));
+  const y0 = new Date(nowS()).getFullYear();
+  const year = h("select", { class: "inline-select", "aria-label": "年" }, h("option", { value: "auto" }, "年は自動（過ぎた日付は来年）"), [y0, y0 + 1].map((y) => h("option", { value: String(y) }, `${y}年`)));
+  const bulk = h("textarea", { class: "plain", rows: "5", placeholder: "3/1 9:00 駅に集合 @大阪駅 中央改札\n3/1 9:30-12:00 バスで移動\n3/1 12:00 お昼ごはん" });
+  const bulkMsg = h("p", { class: "cell-sub", role: "status" });
+  const bulkBtn = h("button", { type: "button", class: "btn-small" }, "まとめて追加");
+  bulkBtn.addEventListener("click", () => guard(bulkBtn, async () => {
+    const { ok, bad } = planParse(bulk.value, year.value);
+    if (!ok.length) { bulkMsg.textContent = bad.length ? `読み取れない行があります：${bad.slice(0, 3).join(" ／ ")}` : "1行に1件ずつ入れてください"; return; }
+    const b = writeBatch(db);
+    ok.forEach((v) => b.set(doc(C("plans")), { ...v, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+    await b.commit();
+    bulkMsg.textContent = `${ok.length}件を追加しました${bad.length ? `。読み取れなかった行（${bad.length}件）：${bad.slice(0, 3).join(" ／ ")}` : ""}`;
+    if (!bad.length) bulk.value = "";
+  }));
+  const bulkEl = keptFold("planBulk", "まとめて入れる（文字で貼り付け）", h("div", { class: "plan-bulk" },
+    h("p", { class: "cell-sub" }, "1行に1件。「月/日 時刻 内容」の順に、空白で区切ります。終わりの時刻は「9:30-12:00」、場所は「@」のあとに書きます。"),
+    h("div", { class: "plan-bulk-row" }, year, bulkBtn), bulk, bulkMsg));
+  const copyBtn = h("button", { type: "button", class: "text-btn", onclick: () => {
+    const t = sortedPlans().map((p) => `${Number(p.date.slice(5, 7))}/${Number(p.date.slice(8, 10))} ${planTime(p).replace("〜", "-")} ${p.title}${p.place ? ` @${p.place}` : ""}`).join("\n");
+    navigator.clipboard?.writeText(t).then(() => toast("しおりを文字でコピーしました（別の旅行の「まとめて入れる」に貼れます）"), () => toast("コピーできませんでした", true));
+  } }, "文字でコピー");
+  const el = h("div", null, keptFold("planAdd", "＋ 予定を追加", addBox, true), bulkEl, h("div", { class: "plan-tools" }, copyBtn), body);
+  const view = {
+    el,
+    update() {
+      const now = nowS();
+      const list = sortedPlans();
+      const { cur } = planNowNext(now);
+      const s = JSON.stringify([list.map((p) => [p.id, p.date, p.start, p.end, p.title, p.place, p.note]), cur?.id, PE.editing, PE.editing ? 0 : Math.floor(now / 60000)]);
+      if (s === sig) return;
+      sig = s;
+      copyBtn.hidden = !list.length;
+      if (!list.length) { setKids(body, emptyState("clock", "まだ予定がありません", "上の「予定を追加」か「まとめて入れる」から入れると、参加者のスマホに「いま／次」が出ます。")); return; }
+      const nodes = planListEl(list, now, { editing: PE.editing, onEdit: (p) => { PE.editing = PE.editing === p.id ? null : p.id; sig = null; view.update(); } });
+      setKids(body, nodes);
+      if (PE.editing) {
+        const li = body.querySelector(`[data-plan="${CSS.escape(PE.editing)}"]`);
+        const p = S.plans.get(PE.editing);
+        if (li && p) li.after(h("li", { class: "plan-editbox" }, planForm(p, () => { PE.editing = null; sig = null; scheduleRender(); })));
+        else PE.editing = null;
+      }
+    },
+  };
+  return view;
+}
+const PLAN_TAB = { key: "plan", icon: "clock", label: "しおり", view: () => (S.isAdmin ? planAdmin() : planMember()), sheet: true };
+
+// ---------------------------------------------------------------- v113 秘密指令
+//
+//   missions/{自動}        { uid(指令を受けた人), text, target(ターゲットの uid), points, status, targetSeen, createdAt, claimedAt, answeredAt, doneAt }
+//     status: "open"（配っただけ）→ 本人が「達成した」→ "claimed"（ターゲットに確認が届く。targetSeen にターゲットが入り、ターゲットも読めるようになる）
+//             → ターゲットが「承認」→ "approved" ／「されていない」→ "denied"（本人はもう一度「達成した」を押せる）
+//             → 管理者が確定 → "done"（ポイントが入る）／ 却下 → "rejected"
+//   missionPool/custom     { added: [文], removed: [見本の文] }（管理者だけ。参加者には中身を見せない）
+//   本人は自分の指令だけ、ターゲットは確認を頼まれた指令だけ読める（ルール）。文の「◯◯」はターゲットの名前に置き換えて出す
+const MISSION_SAMPLES = [
+  "◯◯さんに「ほんまに？」と3回言わせる", "◯◯さんと2人で写真を撮る", "◯◯さんとハイタッチする", "◯◯さんに「ありがとう」と言わせる",
+  "◯◯さんに好きな食べ物を聞き出す", "◯◯さんに「おもしろい」と言わせる", "◯◯さんと同じポーズで写真に写る", "◯◯さんに「おいしい」と言わせる",
+  "◯◯さんと「せーの」で同じ言葉を言う", "◯◯さんに自分の持ち物をほめてもらう", "◯◯さんにじゃんけんで3回勝つ", "◯◯さんに「眠い」と言わせる",
+  "◯◯さんに子どものころの思い出を1つ話してもらう", "◯◯さんに「それな」と言わせる", "◯◯さんと2人で3分以上話す", "◯◯さんに行ってみたい国を聞き出す",
+  "◯◯さんに「えっ？」と聞き返させる", "◯◯さんに「たしかに」と言わせる", "◯◯さんに「すごい」と2回言わせる", "◯◯さんと同時に飲み物を飲む",
+  "◯◯さんに自分の名前を3回呼ばせる", "◯◯さんに最近ハマっていることを聞き出す", "◯◯さんに数字の「7」を言わせる", "◯◯さんにおすすめの曲を教えてもらう",
+  "◯◯さんに「なんで？」と言わせる", "◯◯さんと好きなお菓子を交換する", "◯◯さんに旅行の写真を1枚撮ってもらう", "◯◯さんに「いいね」と言わせる",
+  "◯◯さんに明日の予定を聞かれる", "◯◯さんに得意なことを聞き出す",
+];
+const MISSION_STATUS = { open: "まだ", claimed: "確認待ち", approved: "承認済み", denied: "されていない と返事", done: "達成", rejected: "却下" };
+const MISSION_MAX = 120;
+const missionText = (m) => (String(m.text ?? "").includes("◯◯") ? String(m.text).replaceAll("◯◯", memberName(m.target)) : String(m.text ?? ""));
+const missionPool = () => {
+  const c = S.missionPool ?? {};
+  const removed = new Set(c.removed ?? []);
+  return [...MISSION_SAMPLES.filter((t) => !removed.has(t)), ...(c.added ?? []).filter((t) => typeof t === "string" && t.trim())];
+};
+const myMissions = (uid = S.user?.uid) => [...(S.missions?.values() ?? [])].filter((m) => m.uid === uid).sort((a, b) => ts(a.createdAt) - ts(b.createdAt));
+const missionAsks = (uid = S.user?.uid) => [...(S.missions?.values() ?? [])].filter((m) => m.targetSeen === uid && m.uid !== uid && m.status === "claimed").sort((a, b) => ts(a.claimedAt) - ts(b.claimedAt));
+
+// 参加者：本人が「達成した」を押す
+function missionClaim(m) {
+  if (!confirm(`「${missionText(m)}」を達成しましたか？\nターゲットの${memberName(m.target)}さんに確認が届きます（指令の中身も${memberName(m.target)}さんに見えます）。`)) return;
+  fire(updateDoc(D("missions", m.id), { status: "claimed", targetSeen: m.target, claimedAt: serverTimestamp() }), `${memberName(m.target)}さんに確認を送りました`);
+}
+// ターゲット：承認／されていない
+function missionAnswer(m, ok) {
+  fire(updateDoc(D("missions", m.id), { status: ok ? "approved" : "denied", answeredAt: serverTimestamp() }), ok ? "承認しました。管理者が確定するとポイントが入ります" : "「されていない」と返事しました");
+}
+
+// ホームの「秘密指令」の欄（指令か確認のお願いがあるときだけ。中身は小窓の中だけに出す）
+function missionCard() {
+  const el = h("button", { type: "button", class: "ms-now", hidden: true, onclick: () => openSheet(MISSION_TAB) });
+  let sig = null;
+  return {
+    el,
+    paint() {
+      const mine = myMissions(), asks = missionAsks();
+      const todo = mine.filter((m) => m.status === "open" || m.status === "denied").length;
+      const s = JSON.stringify([mine.map((m) => m.status), asks.map((m) => m.id)]);
+      if (s === sig) return;
+      sig = s;
+      el.hidden = !mine.length && !asks.length;
+      if (el.hidden) return;
+      setKids(el, h("span", { class: "ms-ic", "aria-hidden": "true" }, "㊙"),
+        h("span", { class: "ms-now-main" }, h("b", null, "秘密指令"), h("small", null, mine.length ? `${mine.length}件（まだ ${todo}件・達成 ${mine.filter((m) => m.status === "done").length}件）・押すと開く。人に見られないように` : "確認のお願いが届いています")),
+        asks.length ? h("span", { class: "ms-ask-badge" }, `確認 ${asks.length}`) : null, icon("chevron"));
+    },
+  };
+}
+
+// 参加者：秘密指令の小窓
+function missionMember() {
+  const body = h("div", { class: "ms-wrap" });
+  let sig = null;
+  return {
+    el: h("div", null, body),
+    update() {
+      const mine = myMissions(), asks = missionAsks();
+      const s = JSON.stringify([mine.map((m) => [m.id, m.status, m.text, m.target, m.points]), asks.map((m) => [m.id, m.status])]);
+      if (s === sig) return;
+      sig = s;
+      const askEls = asks.map((m) => h("article", { class: "card ms-ask" },
+        h("div", { class: "ms-ask-head" }, `${memberName(m.uid)}さんの秘密指令`),
+        h("p", { class: "ms-text" }, `「${missionText(m)}」`),
+        h("p", { class: "cell-sub" }, "あなたがターゲットでした。本当にされましたか？"),
+        h("div", { class: "ms-btns" },
+          h("button", { type: "button", class: "btn-filled", onclick: () => missionAnswer(m, true) }, "されました（承認）"),
+          h("button", { type: "button", class: "btn-small", onclick: () => missionAnswer(m, false) }, "されていない"))));
+      const pt = (m) => (noPoints() ? "" : ` ・ ${m.points ?? 0}pt`);
+      const mineEls = mine.map((m) => h("article", { class: `card ms-card st-${m.status}` },
+        h("div", { class: "ms-card-head" }, h("span", { class: `ms-st st-${m.status}` }, MISSION_STATUS[m.status] ?? m.status), h("small", null, `ターゲット：${memberName(m.target)}さん${pt(m)}`)),
+        h("p", { class: "ms-text" }, missionText(m)),
+        m.status === "open" || m.status === "denied"
+          ? h("div", { class: "ms-btns" }, h("button", { type: "button", class: "btn-filled", onclick: () => missionClaim(m) }, m.status === "denied" ? "もう一度「達成した」" : "達成した！"),
+            m.status === "denied" ? h("small", { class: "cell-sub" }, `${memberName(m.target)}さんは「されていない」と返事しました`) : null)
+          : h("p", { class: "cell-sub" }, m.status === "claimed" ? `${memberName(m.target)}さんの確認を待っています` : m.status === "approved" ? "承認されました。管理者が確定するとポイントが入ります"
+            : m.status === "done" ? `達成！${noPoints() ? "" : `+${m.points ?? 0}pt`}` : "管理者が却下しました")));
+      setKids(body,
+        askEls.length ? h("div", { class: "group-header standalone" }, "確認のお願い") : null, askEls,
+        h("div", { class: "group-header standalone" }, "あなたの秘密指令"),
+        mineEls.length ? mineEls : emptyState("lock", "まだありません", "管理者が配ると、ここに届きます。"),
+        h("p", { class: "cell-sub ms-foot" }, "指令はあなたにしか見えません。こっそり達成して「達成した！」を押すと、ターゲットに確認が届きます。"));
+    },
+  };
+}
+
+// 管理者：配る・確定する・見本を直す
+function missionAdmin() {
+  const per = h("select", { class: "inline-select", "aria-label": "1人あたりの枚数" }, [1, 2, 3].map((n) => h("option", { value: String(n) }, `${n}枚`)));
+  const pts = h("select", { class: "inline-select", "aria-label": "1枚のポイント" }, [5, 10, 20, 30, 50].map((n) => h("option", { value: String(n), selected: n === 10 }, `${n}pt`)));
+  const who = targetPicker();
+  const deal = h("button", { type: "button", class: "btn-filled" }, "くじで配る");
+  deal.addEventListener("click", () => guard(deal, async () => {
+    const ids = who.value() ?? sortedMembers().map((m) => m.id);
+    const pool = missionPool();
+    const n = Number(per.value), p = Number(pts.value);
+    if (ids.length < 2) return toast("2人以上に配ってください（ターゲットはほかの参加者から選ぶため）", true);
+    if (!pool.length) return toast("指令の見本がありません", true);
+    const all = sortedMembers().map((m) => m.id);
+    if (!confirm(`${ids.length}人に ${n}枚ずつ、くじで配ります（1枚 ${p}pt）。\n指令は本人のスマホにだけ届きます。よろしいですか？`)) return;
+    const used = new Map(); // 文 → 使った回数（同じ指令がなるべく重ならないように）
+    for (const m of S.missions.values()) used.set(m.text, (used.get(m.text) ?? 0) + 1);
+    const b = writeBatch(db);
+    for (const uid of ids) {
+      const have = new Set(myMissions(uid).map((m) => m.text));
+      for (let k = 0; k < n; k++) {
+        const cands = pool.filter((t) => !have.has(t));
+        if (!cands.length) break;
+        const least = Math.min(...cands.map((t) => used.get(t) ?? 0));
+        const text = gPick(cands.filter((t) => (used.get(t) ?? 0) === least));
+        const target = gPick(all.filter((x) => x !== uid));
+        have.add(text); used.set(text, (used.get(text) ?? 0) + 1);
+        b.set(doc(C("missions")), { uid, text, target, points: p, status: "open", targetSeen: null, createdAt: serverTimestamp() });
+      }
+    }
+    await b.commit();
+    toast("配りました");
+  }));
+  // 確定（ポイントを付ける）
+  const finish = (m, ok) => {
+    const b = writeBatch(db);
+    b.update(D("missions", m.id), { status: ok ? "done" : "rejected", doneAt: serverTimestamp() });
+    if (ok && !noPoints() && (Number(m.points) || 0)) {
+      const log = { kind: "user", target: m.uid, teamId: null, visibility: "public", delta: Number(m.points) || 0, reason: `秘密指令の達成「${missionText(m)}」`.slice(0, 120),
+        createdAt: serverTimestamp(), author: emailToId(S.user.email), contributor: null, contributorHidden: false };
+      b.set(doc(C("pointLogs")), log);
+      addStats(b, [log]);
+    }
+    fire(b.commit(), ok ? `確定しました${noPoints() ? "" : `（${memberName(m.uid)} +${m.points ?? 0}pt）`}` : "却下しました");
+  };
+  const queue = h("div", { class: "ms-queue" });
+  const listBox = h("div");
+  // 見本
+  const poolBox = h("div", { class: "ms-pool" });
+  const addIn = h("textarea", { class: "plain", rows: "3", maxlength: "3000", placeholder: "足す指令（1行に1つ）。ターゲットの名前を入れる所は「◯◯」と書きます\n例：◯◯さんに「最高」と言わせる" });
+  const addBtn = h("button", { type: "button", class: "btn-small" }, "見本に足す");
+  addBtn.addEventListener("click", () => guard(addBtn, async () => {
+    const have = new Set(missionPool());
+    const rows = addIn.value.split(/\r?\n/).map((x) => x.trim().replace(/○○|〇〇|●●/g, "◯◯").slice(0, MISSION_MAX)).filter((x) => x && !have.has(x));
+    if (!rows.length) return toast("足す指令を入れてください（同じものは足しません）", true);
+    await setDoc(D("missionPool", "custom"), { added: [...(S.missionPool?.added ?? []), ...rows] }, { merge: true });
+    addIn.value = ""; toast(`${rows.length}個足しました`);
+  }));
+  const removeFromPool = (t) => {
+    const c = S.missionPool ?? {};
+    const isSample = MISSION_SAMPLES.includes(t);
+    fire(setDoc(D("missionPool", "custom"), isSample ? { removed: [...new Set([...(c.removed ?? []), t])] } : { added: (c.added ?? []).filter((x) => x !== t) }, { merge: true }));
+  };
+  const restore = h("button", { type: "button", class: "text-btn" }, "消した見本を元に戻す");
+  restore.addEventListener("click", () => fire(setDoc(D("missionPool", "custom"), { removed: [] }, { merge: true }), "元に戻しました"));
+  const poolFold = keptFold("msPool", "指令の見本", h("div", null, h("p", { class: "cell-sub" }, "くじはこの中から引きます。「◯◯」はターゲットの名前に置き換わります。指令の中身は参加者には見えません（配られた本人と、確認を頼まれたターゲットだけ）。"), poolBox, addIn, h("div", { class: "ms-btns" }, addBtn, restore)));
+  const el = h("div", { class: "ms-admin" },
+    group("秘密指令を配る", [field("1人あたり", per), field("1枚のポイント", pts), h("div", { class: "cell" }, who.el), h("div", { class: "cell" }, deal)],
+      "参加者それぞれに、ターゲット（ほかの参加者から1人）と指令をくじで配ります。本人が「達成した」→ ターゲットが「承認」→ ここで「確定」すると、ポイントが入ります。"),
+    queue, listBox, poolFold);
+  let sig = null;
+  return {
+    el,
+    update() {
+      const ms = [...S.missions.values()];
+      const pool = missionPool();
+      const s = JSON.stringify([ms.map((m) => [m.id, m.status, m.text, m.target, m.uid, m.points]).sort(), pool, S.missionPool?.removed ?? [], noPoints(), sortedMembers().length]);
+      if (s === sig) return;
+      sig = s;
+      pts.closest(".cell").hidden = noPoints();
+      // 確定を待っているもの（承認済みを上に。確認待ちのものも、管理者は代わりに確定できる）
+      const wait = ms.filter((m) => m.status === "approved" || m.status === "claimed").sort((a, b) => (a.status === "approved" ? 0 : 1) - (b.status === "approved" ? 0 : 1) || ts(a.claimedAt) - ts(b.claimedAt));
+      setKids(queue, wait.length ? group(`確定を待っている指令（${wait.length}件）`, wait.map((m) => h("div", { class: "cell ms-row" },
+        h("div", { class: "ms-row-main" }, h("b", null, memberName(m.uid)), h("span", { class: `ms-st st-${m.status}` }, MISSION_STATUS[m.status]), h("div", { class: "ms-row-text" }, missionText(m))),
+        h("div", { class: "ms-btns" },
+          h("button", { type: "button", class: "btn-small", onclick: () => finish(m, true) }, noPoints() ? "確定" : `確定 +${m.points ?? 0}pt`),
+          h("button", { type: "button", class: "text-btn destructive", onclick: () => { if (confirm("この指令を却下しますか？（ポイントは入りません）")) finish(m, false); } }, "却下")))),
+        "「承認済み」はターゲットが認めたもの。「確認待ち」はまだターゲットが返事していないもの（その場で見ていたなら、代わりに確定できます）。") : null);
+      // 配った指令（人ごと）
+      const byUid = new Map();
+      for (const m of ms) { if (!byUid.has(m.uid)) byUid.set(m.uid, []); byUid.get(m.uid).push(m); }
+      const people = sortedMembers().filter((p) => byUid.has(p.id));
+      const doneN = ms.filter((m) => m.status === "done").length;
+      setKids(listBox, ms.length ? group(`配った指令（${ms.length}枚・達成 ${doneN}枚）`, [
+        ...people.map((p) => h("div", { class: "cell ms-person" }, h("b", null, p.name), h("ul", { class: "ms-plist" }, byUid.get(p.id).sort((a, b) => ts(a.createdAt) - ts(b.createdAt)).map((m) => h("li", null,
+          h("span", { class: `ms-st st-${m.status}` }, MISSION_STATUS[m.status] ?? m.status), h("span", { class: "ms-row-text" }, missionText(m)),
+          h("button", { type: "button", class: "text-btn destructive", "aria-label": "この指令を取り消す", onclick: () => { if (confirm(`${p.name}さんの指令「${missionText(m)}」を取り消しますか？${m.status === "done" ? "\n（入ったポイントはそのままです。必要ならポイントの画面で取り消してください）" : ""}`)) fire(deleteDoc(D("missions", m.id)), "取り消しました"); } }, "取り消す")))))),
+        h("button", { type: "button", class: "cell cell-button destructive", onclick: () => {
+          if (!confirm(`配った指令 ${ms.length}枚をすべて消しますか？（入ったポイントはそのままです）`)) return;
+          const b = writeBatch(db); ms.forEach((m) => b.delete(D("missions", m.id))); fire(b.commit(), "すべて消しました");
+        } }, "配った指令をすべて消す"),
+      ]) : null);
+      poolFold.querySelector("summary > span").textContent = `指令の見本（${pool.length}個）`;
+      setKids(poolBox, h("ul", { class: "ms-poollist" }, pool.map((t) => h("li", null, h("span", null, t), h("button", { type: "button", class: "text-btn destructive", "aria-label": `「${t}」を見本から消す`, onclick: () => removeFromPool(t) }, "消す")))));
+      restore.hidden = !(S.missionPool?.removed ?? []).length;
+    },
+  };
+}
+const MISSION_TAB = { key: "mission", icon: "lock", label: "秘密指令", view: () => missionMember(), sheet: true };
 
 // ---------------------------------------------------------------- 立て替えの精算
 //
@@ -10803,6 +11438,8 @@ function exportBuild(parts) {
             let ans;
             if (q.type === "choice") ans = h("ol", { class: "rp-choices", type: "A" }, (q.choices ?? []).map((c, k) => h("li", { class: q.answer === k ? "ok" : null }, c || "（空欄）", q.answer === k ? " ◎正解" : "")));
             else if (q.type === "order") ans = h("p", null, "正しい順：", (q.choices ?? []).join(" → "));
+            else if (q.type === "maj") ans = h("div", null, h("ol", { class: "rp-choices", type: "A" }, (q.choices ?? []).map((c) => h("li", null, c || "（空欄）"))), h("p", null, q.majMode === "minor" ? "少数派の勝ち" : "多数派の勝ち"));
+            else if (q.type === "sync") ans = h("p", null, q.syncMode === "top" ? "いちばん多い答えだけ正解" : "2人以上そろえば正解");
             else if (q.type === "vote") ans = h("p", null, `アンケート「${S.polls.get(q.pollId)?.question ?? "未設定"}」の結果（${q.voteMode === "rank" ? `上位${seqLen(q)}位の順番` : q.voteMode === "self" ? `自分の${selfCountMode(q) ? "票数" : "順位"}` : "1位"}）　`, answerLabel(q, revealAnswerOf(q)));
             else ans = h("p", null, "正解：", q.answer || "（未設定）");
             return h("div", { class: "rp-q" },
@@ -17171,8 +17808,8 @@ function quizArchive(qz, rows, partial) {
     names: Object.fromEntries([...uids].map((u) => [u, memberName(u)])),
     questions: qz.questions.map((q, i) => ({
       i, type: q.type, text: q.text ?? "", points: Number(q.points ?? 10) || 0, session: sessionAt(L, i)?.name ?? "",
-      choices: q.type === "choice" || q.type === "order" ? (q.choices ?? []).map((c) => c ?? "") : q.type === "vote" ? voteResult(q).texts : [],
-      answer: q.type === "choice" ? `${CHOICE_MARKS[q.answer] ?? ""}：${q.choices?.[q.answer] ?? ""}` : q.type === "order" || q.type === "vote" ? answerLabel(q, revealAnswerOf(q)) : String(q.answer ?? ""),
+      choices: q.type === "choice" || q.type === "order" || q.type === "maj" ? (q.choices ?? []).map((c) => c ?? "") : q.type === "vote" ? voteResult(q).texts : [],
+      answer: q.type === "choice" ? `${CHOICE_MARKS[q.answer] ?? ""}：${q.choices?.[q.answer] ?? ""}` : q.type === "order" || q.type === "vote" || isCrowd(q) ? answerLabel(q, revealAnswerOf(q, i)) : String(q.answer ?? ""),
       correct: q.type === "choice" && typeof q.answer === "number" ? q.answer : null,
     })),
     answers, marks: L.marks ?? [],
@@ -17427,6 +18064,8 @@ function replayScenes(P) {
       add(`第${q.i + 1}問の答え`, 6, () => h("div", { class: "rp-q" }, head.cloneNode(true),
         h("div", { class: "rp-answer" }, h("small", null, "正解"), q.answer || "（なし）"),
         q.type === "choice" ? bars(q.choices.map((c, k) => ({ name: `${CHOICE_MARKS[k]} ${c}`, v: as.filter((a) => a.c === k).length, hl: q.correct === k })), Math.max(1, as.length), { unit: "人" }) : null,
+        // 多数派：選んだ人数の棒（勝った答えに色）
+        q.type === "maj" ? bars(q.choices.map((c, k) => ({ name: `${CHOICE_MARKS[k]} ${c}`, v: as.filter((a) => a.c === k).length, hl: as.some((a) => a.c === k && a.ok === true) })), Math.max(1, as.length), { unit: "人" }) : null,
         h("div", { class: "rp-chips" }, sorted.map((a, k) => h("span", { class: `rp-chip ${a.ok === true ? "ok" : a.ok === false ? "ng" : ""}${a === fast ? " star" : ""}`, style: `--d:${0.4 + k * 0.06}s` },
           h("i", null, a.ok === true ? "○" : a.ok === false ? "×" : "・"), h("b", null, plName(P, a.uid)), h("small", null, a.ans), a.ms && a.ok === true ? h("em", null, `${(a.ms / 1000).toFixed(1)}秒`) : null))),
         h("p", { class: "rp-foot" }, `正解 ${as.filter((a) => a.ok === true).length}人 / 回答 ${as.length}人${fast ? `　最速：${plName(P, fast.uid)}（${(fast.ms / 1000).toFixed(2)}秒）` : ""}`)));
@@ -17619,19 +18258,19 @@ function quizAndGames(opts = {}) {
   const quiz = quizManager(opts);
   const games = gamesAdmin();
   const hist = historyAdmin();
-  const seg = segmented([{ value: "quiz", label: "クイズ" }, { value: "game", label: "ゲーム" }, { value: "log", label: "履歴" }], GA.tab);
-  const el = h("div", null, h("div", { class: "seg-wrap qg-seg" }, seg), quiz.el, games.el, hist.el);
+  const mis = missionAdmin(); // v113 秘密指令
+  const seg = segmented([{ value: "quiz", label: "クイズ" }, { value: "game", label: "ゲーム" }, { value: "mission", label: "指令" }, { value: "log", label: "履歴" }], GA.tab);
+  const parts = { quiz, game: games, mission: mis, log: hist };
+  const el = h("div", null, h("div", { class: "seg-wrap qg-seg" }, seg), quiz.el, games.el, mis.el, hist.el);
   const view = {
     el,
     update() {
-      quiz.el.hidden = seg.value !== "quiz";
-      games.el.hidden = seg.value !== "game";
-      hist.el.hidden = seg.value !== "log";
-      if (seg.value === "quiz") quiz.update(); else if (seg.value === "game") games.update(); else hist.update();
+      for (const [k, v] of Object.entries(parts)) v.el.hidden = seg.value !== k;
+      (parts[seg.value] ?? quiz).update();
     },
     destroy() { quiz.destroy?.(); games.destroy?.(); },
   };
-  seg.addEventListener("change", () => { GA.tab = seg.value; view.update(); vtIn(seg.value === "quiz" ? quiz.el : seg.value === "game" ? games.el : hist.el); });
+  seg.addEventListener("change", () => { GA.tab = seg.value; view.update(); vtIn((parts[seg.value] ?? quiz).el); });
   return view;
 }
 
@@ -18692,7 +19331,7 @@ function buildMobileShell(allTabs) {
 
 // 管理者の PC 画面：左にお知らせ・チーム、右半分は1つの大きな欄（ふだんは表・メモ／参加者）。
 // 上部の「ポイント」「出欠・集金」「チェック」「チャット」「設定」は、小窓ではなく右半分の欄に出す（クイズ・地図は小窓のまま）
-const DESK_SIDE_KEYS = new Set(["points", "money", "videos", "archives", "checklist", "chat", "settings", "quiz", "allocs", "map"]);
+const DESK_SIDE_KEYS = new Set(["plan", "mission", "points", "money", "videos", "archives", "checklist", "chat", "settings", "quiz", "allocs", "map"]);
 // PC で右の欄に出している画面（位置・クイズ・チャットだけが変わったときに、そこだけ描き直すため）
 let deskSideCurrent = null; // { key, view } | null
 let deskSideOpen = null; // buildDesktopShell が設定する（右の欄に出したら true を返す）
@@ -18910,7 +19549,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v112"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v113"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;
