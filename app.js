@@ -2520,7 +2520,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v117"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v118"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -5509,7 +5509,8 @@ function listenLiveQuiz() {
 // 進行中のクイズの解答をすべて購読する（1クイズ分なので数百件程度）
 function syncQuizAnswers() {
   const L = S.live;
-  const key = L && L.phase !== "off" && L.quizId ? L.quizId : null;
+  // v118 同じクイズをもう一度始めたとき、前回の解答（○×・時間切れ・早押しの順番）が混ざらないよう、今回の開始（run）より後の解答だけを使う
+  const key = L && L.phase !== "off" && L.quizId ? `${L.quizId}:${L.run ?? ""}` : null;
   if (key === QZ.answersKey) return;
   unlisten("quizAnswers");
   unlisten("quizSabo");
@@ -5519,13 +5520,15 @@ function syncQuizAnswers() {
   S.quizBets = new Map();
   QZ.answersKey = key;
   if (!key) return;
-  listen("quizAnswers", query(C("quizAnswers"), where("quizId", "==", key)), (s) => {
-    if (s) S.quizAnswers = toMap(s);
+  const since = typeof L.run === "number" ? L.run - 3000 : 0;
+  const thisRun = (a) => !since || !a.at?.toMillis || a.at.toMillis() >= since;
+  listen("quizAnswers", query(C("quizAnswers"), where("quizId", "==", L.quizId)), (s) => {
+    if (s) { S.quizAnswersRaw = toMap(s); S.quizAnswers = new Map([...S.quizAnswersRaw].filter(([, a]) => thisRun(a))); }
     paintQuizLive();
   });
   // 妨害と賭け（1回のクイズで数十件程度）
-  listen("quizSabo", query(C("quizSabo"), where("quizId", "==", key)), (s) => { if (s) S.quizSabo = toMap(s); paintQuizLive(); });
-  listen("quizBets", query(C("quizBets"), where("quizId", "==", key)), (s) => { if (s) S.quizBets = toMap(s); paintQuizLive(); });
+  listen("quizSabo", query(C("quizSabo"), where("quizId", "==", L.quizId)), (s) => { if (s) S.quizSabo = toMap(s); paintQuizLive(); });
+  listen("quizBets", query(C("quizBets"), where("quizId", "==", L.quizId)), (s) => { if (s) S.quizBets = toMap(s); paintQuizLive(); });
 }
 
 // v117 ひらがな・カタカナの違いは無視する（「もくせい」で登録して「モクセイ」と書いても正解）
@@ -5612,8 +5615,13 @@ function autoJudge(q, a) {
   if (q.type === "sync") return syncKey(a.text) ? crowdResult(q, a.index).win.includes(syncKey(a.text)) : null;
   return null;
 }
+// 管理者の○×（判定したときの答えと、今の答えが違えば＝送り直したあとなら、その○×は使わない）
+// 同じ答えでも、○×を付けたあとに送り直した（別の回でもう一度答えた）ときは、その○×は使わない（judgeAt より at が新しい）
+const tms = (t) => (t?.toMillis ? t.toMillis() : null);
+const jv = (a) => (typeof a?.judge === "boolean" && (a.judgeText === undefined || a.judgeText === (a.text ?? null))
+  && !(tms(a.judgeAt) != null && tms(a.at) != null && tms(a.at) > tms(a.judgeAt)) ? a.judge : null);
 // 早押しで時間切れ（6秒以内に送れなかった）は誤答扱い
-const judged = (q, a) => (typeof a.judge === "boolean" ? a.judge : q?.type === "buzz" && a.timeout ? false : autoJudge(q, a));
+const judged = (q, a) => (jv(a) !== null ? jv(a) : q?.type === "buzz" && a.timeout ? false : autoJudge(q, a));
 const buzzText = (a) => (a.text ? a.text : a.timeout ? "時間切れ" : "");
 // みんはや式の文字のマス：入力した文字と、残りの空きマス（cls で大きさを変える）
 const kanaSlots = (typed, n, cls) => h("div", { class: `kana-slots ${cls}`, "aria-label": `${[...typed].length}/${n}文字` },
@@ -5622,7 +5630,7 @@ function answerPoints(q, a) {
   const j = judged(q, a);
   if (j === true) return Number(q.points ?? 10) || 0;
   // 部分点（並べ替え・順位当て）：合っている位置の数に応じて（切り捨て）
-  if (j === false && q.partial && isSeqType(q) && typeof a.judge !== "boolean") return Math.floor(((Number(q.points ?? 10) || 0) * seqHits(q, a)) / seqLen(q));
+  if (j === false && q.partial && isSeqType(q) && jv(a) === null) return Math.floor(((Number(q.points ?? 10) || 0) * seqHits(q, a)) / seqLen(q));
   if (j === false && q.type === "buzz") return -(Number(q.penalty ?? 0) || 0);
   return 0;
 }
@@ -5763,10 +5771,15 @@ const qText = (L) => L?.q?.text || "（問題文なし）";
 // v117 問題読みは、司会が「読み上げ開始」を押すまで1文字も出さない（readGo === false の間）。古い進行（readGo なし）はそのまま読む
 const readWait = (L) => !!L?.read && L.readGo === false && !L.fullText && (L.phase === "reading" || (L.phase === "question" && L.q?.type === "buzz"));
 const quizStartReading = () => fire(updateDoc(liveRef(), { readGo: true, openedAt: serverTimestamp() }));
+// v118 早押しだけ開始：問題文は1文字も出さず（司会が口で読む）、早押しボタンだけ使えるようにする。締切・発表で全文が出る
+const textHidden = (L) => !!L?.hideText && L.phase === "question" && L.q?.type === "buzz" && !L.fullText;
+const quizBuzzOnly = () => fire(updateDoc(liveRef(), { readGo: true, hideText: true, openedAt: serverTimestamp() }));
+const quizShowText = () => fire(updateDoc(liveRef(), { hideText: false, fullText: true }));
 
 // 今、何文字目まで出すか。早押しは誰かが押した時点で止める。締切・発表・「全文を表示」で全文
 function readProgress(L) {
   const len = qText(L).length;
+  if (textHidden(L)) return 0;
   if (!L?.read || L.fullText || !(L.phase === "reading" || (L.phase === "question" && L.q?.type === "buzz"))) return len;
   if (readWait(L)) return 0;
   if (typeof L.readStop === "number") return Math.min(L.readStop, len); // 操作用の画面が決めた止める位置（全員そろえる）
@@ -5793,8 +5806,9 @@ function readTextEl(L, cls) {
   return el;
 }
 function paintRead(el, L) {
-  const wait = readWait(L);
-  const text = wait && !el.classList.contains("op-readprog") ? "" : qText(L);
+  const wait = readWait(L), hid = textHidden(L), op = el.classList.contains("op-readprog");
+  const text = (wait || hid) && !op ? "" : qText(L);
+  el.classList.toggle("read-hidden", hid && !op);
   const n = readProgress(L);
   const on = text.slice(0, n), rest = text.slice(n);
   el.classList.toggle("read-wait", wait);
@@ -5829,13 +5843,13 @@ function quizSyncTurn(L, qz) {
     const target = kanaOf(q);
     QZ.kanaSent ??= new Set();
     for (const a of order) {
-      if (typeof a.judge === "boolean" || a.timeout) continue;
+      if (jv(a) !== null || a.timeout) continue;
       const t = toHira(a.kanaIn ?? a.text ?? "");
       if (!t || (target.startsWith(t) && t !== target)) continue;
       const k = `${a.id}:${t}`;
       if (QZ.kanaSent.has(k)) continue;
       QZ.kanaSent.add(k);
-      fire(updateDoc(D("quizAnswers", a.id), { judge: t === target, text: t }));
+      fire(updateDoc(D("quizAnswers", a.id), { judge: t === target, text: t, judgeText: t, judgeAt: serverTimestamp() }));
     }
   }
   const winner = order.find((a) => judged(q, a) === true);
@@ -5853,7 +5867,7 @@ function quizSyncTurn(L, qz) {
   }
   // 解答者のスマホが閉じている・電波がないなどで時間切れが届かないときは、少し待ってからこちらで時間切れにする
   const a = next && !winner ? next : null;
-  if (a && !a.text && !a.timeout && typeof a.judge !== "boolean" && turnLeft(a.uid) === 0
+  if (a && !a.text && !a.timeout && jv(a) === null && turnLeft(a.uid) === 0
     && performance.now() - QZ.turnT0 > (turnSecs(a.uid) + 2.5) * 1000 && !QZ.timeoutSent.has(`${a.id}:${L.turn.seq}`)) {
     QZ.timeoutSent.add(`${a.id}:${L.turn.seq}`);
     fire(updateDoc(D("quizAnswers", a.id), { timeout: true }));
@@ -5883,7 +5897,7 @@ function quizOpenQuestion(qz, i, read = wantsRead(qz, i)) {
     ...base, run: S.live?.run ?? null,
     index: i, phase: reading ? "reading" : "question", seq: Date.now(), openedAt: serverTimestamp(), q: publicQuestion(q), answer: null, scores: null,
     marks: [...(S.live?.marks ?? []).slice(-400), { i, k: "open", t: nowS() }], // 出題・発表の時刻（履歴の再生に使う。始めるたびに空に戻る）
-    read: !!read, readGo: !read, fullText: false, turn: null, readStop: null, effects, saboWin: null, betWin: null, slide: null,
+    read: !!read, readGo: !read, hideText: false, fullText: false, turn: null, readStop: null, effects, saboWin: null, betWin: null, slide: null,
   });
   fire(b.commit());
 }
@@ -6152,7 +6166,7 @@ const PRACTICE_QUIZ = [
     ["日本の国鳥は何？", "キジ/きじ/雉"],
     ["二十四節気で、1年でいちばん昼が短い日を何という？", "冬至/とうじ"],
   ].map(([text, answer]) => ({ type: "buzz", text, answer }))],
-  ["早押し（1文字ずつ）", [
+  ["みんはや式（1文字ずつ選ぶ早押し）", [
     ["日本でいちばん大きい湖は？", "琵琶湖", "びわこ"],
     ["小説『走れメロス』の作者は誰？", "太宰治", "だざいおさむ"],
     ["元素記号「Au」で表される元素は何？", "金", "きん"],
@@ -6285,7 +6299,7 @@ function quizManager({ withTitle = true } = {}) {
     };
     function sessionEditor(sx, k) {
       const name = h("input", { type: "text", value: sx.name, class: "plain session-name", placeholder: "区切りの名前（例：A問題）" });
-      name.addEventListener("input", () => { sx.name = name.value; touch(); });
+      name.addEventListener("input", () => { sx.name = name.value; touch(); paintSessNav(); });
       const qs = d.questions.map((q, i) => [q, i]).filter(([q]) => q.session === sx.id);
       const onTypes = SABO_KEYS.filter((t) => d.sabo.types[t]?.on);
       // この区切りの解答者（クイズ全体と同じ／全員／選ぶ）
@@ -6331,12 +6345,50 @@ function quizManager({ withTitle = true } = {}) {
         qs.length ? qs.map(([q, i]) => questionEditor(q, i)) : h("div", { class: "cell-sub q-hint" }, "まだ問題がありません"),
         h("div", { class: "quiz-add" }, Object.entries(QTYPE).map(([type, label]) =>
           h("button", { class: "pill", onclick: () => { d.questions.push({ ...newQuestion(type), session: sx.id }); normalize(); touch(); paintQuestions(); } }, icon("plus"), `${label}の問題`)),
-          h("button", { class: "pill", onclick: () => { d.questions.push({ ...newQuestion("buzz"), input: "kana", kana: "", kanaN: 6, kanaSec: 3, session: sx.id }); normalize(); touch(); paintQuestions(); } }, icon("plus"), "早押し（1文字ずつ）の問題")));
+          h("button", { class: "pill", onclick: () => { d.questions.push({ ...newQuestion("buzz"), input: "kana", kana: "", kanaN: 6, kanaSec: 3, session: sx.id }); normalize(); touch(); paintQuestions(); } }, icon("plus"), "みんはや式（1文字ずつ）の問題")));
     }
     let sessWhoPainters = [];
     const paintSessWho = () => sessWhoPainters.forEach((f) => f());
-    const paintQuestions = () => (sessWhoPainters = [], setKids(qList, d.sessions.map((sx, k) => sessionEditor(sx, k)),
-      h("button", { class: "btn-small ghost add-session", onclick: () => { d.sessions.push(newSession(d.sessions.length)); touch(); paintQuestions(); } }, icon("plus"), "区切りを追加（B問題…）")));
+    // v118 区切りへ飛ぶボタン（長い問題の一覧でも、区切りの境目が分かるように）
+    const sessNav = h("nav", { class: "sess-nav", "aria-label": "区切りへ移動" });
+    let navBlocks = [];
+    // 画面の上に固定のヘッダーがある（スマホ）ときは、その下に貼りつける
+    const placeSessNav = () => requestAnimationFrame(() => {
+      if (!sessNav.isConnected || sessNav.hidden) return;
+      let top = 0;
+      for (const x of [innerWidth / 2, 12, innerWidth - 12]) {
+        for (let el = document.elementFromPoint(x, 1); el && el !== document.body; el = el.parentElement) {
+          if (el === sessNav || sessNav.contains(el) || el.contains(sessNav)) break;
+          const ps = getComputedStyle(el).position;
+          if (ps === "fixed" || ps === "sticky") { top = Math.max(top, el.getBoundingClientRect().bottom); break; }
+        }
+      }
+      const sc = sessNav.parentElement && (() => { for (let a = sessNav.parentElement; a && a !== document.body; a = a.parentElement) { const o = getComputedStyle(a).overflowY; if (o === "auto" || o === "scroll") return a; } return null; })();
+      if (sc) top = Math.max(0, top - sc.getBoundingClientRect().top);
+      sessNav.style.top = `${Math.round(top)}px`;
+    });
+    // 区切りの先頭が、貼りついた帯のすぐ下に来るようにスクロールする
+    const jumpToBlock = (bl) => {
+      if (!bl) return;
+      let sc = null;
+      for (let a = sessNav.parentElement; a && a !== document.body; a = a.parentElement) { const o = getComputedStyle(a).overflowY; if ((o === "auto" || o === "scroll") && a.scrollHeight > a.clientHeight) { sc = a; break; } }
+      const base = sc ? sc.getBoundingClientRect().top : 0;
+      const navBottom = base + (parseFloat(sessNav.style.top) || 0) + sessNav.offsetHeight;
+      const delta = bl.getBoundingClientRect().top - navBottom - 8;
+      (sc ?? window).scrollBy({ top: delta, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    };
+    const paintSessNav = (blocks = navBlocks) => {
+      navBlocks = blocks;
+      placeSessNav();
+      sessNav.hidden = d.sessions.length < 2;
+      setKids(sessNav, h("span", { class: "sess-nav-label" }, "区切りへ"), d.sessions.map((sx, k) => {
+        const n = d.questions.filter((q) => q.session === sx.id).length;
+        return h("button", { class: "pill sess-jump", onclick: () => { placeSessNav(); requestAnimationFrame(() => jumpToBlock(blocks[k])); } },
+          `${sx.name || `区切り${k + 1}`}`, h("small", null, ` ${n}問`));
+      }));
+    };
+    const paintQuestions = () => { sessWhoPainters = []; const blocks = d.sessions.map((sx, k) => sessionEditor(sx, k)); paintSessNav(blocks); return setKids(qList, blocks,
+      h("button", { class: "btn-small ghost add-session", onclick: () => { d.sessions.push(newSession(d.sessions.length)); touch(); paintQuestions(); } }, icon("plus"), "区切りを追加（B問題…）")); };
     function questionEditor(q, i) {
       // 種類が7つあり、横並びのボタンではスマホの幅に入らないので選ぶ欄にする
       const type = h("select", { class: "inline-select q-type", "aria-label": "問題の種類" }, Object.entries(QTYPE).map(([value, label]) => h("option", { value }, label)));
@@ -6609,6 +6661,7 @@ function quizManager({ withTitle = true } = {}) {
       group("解答者", [h("div", { class: "cell" }, who)], "「選ぶ」にすると、チェックした人だけが解答できます。区切り（A問題・B問題…）ごとに別の解答者にするときは、下の各区切りの「この区切りの解答者」で選びます。"),
       picks,
       settings,
+      sessNav,
       qList,
       h("button", { class: "btn-filled", onclick: () => guard(null, async () => { await save(); quizStart(editing, "operator"); }) }, icon("play"), "保存して開始（操作用の画面へ）"),
     );
@@ -6696,9 +6749,9 @@ function quizAutoTick(L, qz) {
     if (q?.type === "buzz") {
       // 早押しの答えは、正解（別解）と同じ文字なら正解、違えば不正解
       for (const a of buzzOrder(L.index)) {
-        if (!a.text || a.timeout || typeof a.judge === "boolean" || QA.judged.has(a.id) || isKanaQ(q)) continue;
+        if (!a.text || a.timeout || jv(a) !== null || QA.judged.has(a.id) || isKanaQ(q)) continue;
         QA.judged.add(a.id);
-        fire(updateDoc(D("quizAnswers", a.id), { judge: acceptedAnswers(q).includes(normAnswer(a.text)) }));
+        fire(updateDoc(D("quizAnswers", a.id), { judge: acceptedAnswers(q).includes(normAnswer(a.text)), judgeText: a.text ?? null, judgeAt: serverTimestamp() }));
       }
       if (buzzWinner(L, qz)) { QA.winAt ||= now; if (now - QA.winAt >= 1500) act = () => quizReveal({ showAns: "all", shown: "all", answerShown: true }); }
       else {
@@ -7210,8 +7263,11 @@ function paintOperator(P, L, qz, rem) {
           h("div", { class: "card op-q" },
             h("div", { class: "op-qtext" }, q.text || "（問題文なし）"),
             quizImgEl(q.image, "op-qimg"),
-            reading ? h("div", { class: "op-readline" }, readWait(L) ? "画面の表示：（読み上げ前・まだ1文字も出ていません）" : "画面の表示：", readTextEl(L, "op-readprog"),
+            textHidden(L) ? h("div", { class: "op-readline op-hidline" }, "画面の表示：（問題文は出していません・早押しボタンだけ受付中）",
+              h("button", { class: "btn-small ghost op-showtext", onclick: quizShowText }, "全文を表示")) : null,
+            reading && !textHidden(L) ? h("div", { class: "op-readline" }, readWait(L) ? "画面の表示：（読み上げ前・まだ1文字も出ていません）" : "画面の表示：", readTextEl(L, "op-readprog"),
               readWait(L) ? h("button", { class: "btn-small op-readgo", onclick: quizStartReading }, icon("play"), "読み上げ開始") : null,
+              readWait(L) && isBuzz ? h("button", { class: "btn-small op-buzzonly", onclick: quizBuzzOnly }, icon("hand"), "早押しだけ開始（文字は出さない）") : null,
               h("button", { class: "btn-small ghost", onclick: () => quizSetPhase(L.phase, { fullText: true }) }, "全文を表示")) : null,
             q.type === "choice" ? h("div", { class: "op-choices" }, (q.choices ?? []).map((c, k) =>
               h("div", { class: `op-choice${q.answer === k ? " correct" : ""}`, style: `--c:${CHOICE_COLORS[k]}` }, `${CHOICE_MARKS[k]} ${c}`))) : null,
@@ -7230,7 +7286,7 @@ function paintOperator(P, L, qz, rem) {
             ].join(" ・ ")),
             !L.read && L.phase === "question" && !answers.length
               ? h("button", { class: "btn-small ghost", onclick: () => quizOpenQuestion(qz, L.index, true) }, "問題読みを入れて出し直す") : null),
-          readWait(L) ? h("p", { class: "op-note" }, "「読み上げ開始」を押すまで、参加者と表示用の画面には問題文が1文字も出ません。押すと1文字ずつ表示されます" + (isBuzz ? "（早押しボタンも、押してから使えるようになります）。" : "。読み終わったら「解答開始」で解答を受け付けます。"))
+          readWait(L) ? h("p", { class: "op-note" }, "「読み上げ開始」を押すまで、参加者と表示用の画面には問題文が1文字も出ません。押すと1文字ずつ表示されます" + (isBuzz ? "（早押しボタンも、押してから使えるようになります）。司会が口で読む場合は「早押しだけ開始」を押すと、問題文を1文字も出さずに早押しボタンだけ使えるようになります（締切・発表で全文が出ます）。" : "。読み終わったら「解答開始」で解答を受け付けます。"))
             : L.phase === "reading" ? h("p", { class: "op-note" }, "問題を読み上げてください。読み終わったら「解答開始」で解答を受け付けます（選択肢もそこで表示されます）。") : null,
           nextCard,
           h("p", { class: "op-note" }, "ここで付けた○×は、発表するまで表示用の画面や参加者には出ません（早押しの×は、すぐ「誤答」として出ます）。締切のあと、下のボタンで「回答」「正解」「○×」を好きな順に出せます。名前の横の「回答」「○×」で1人ずつ出すこともできます。"),
@@ -7270,7 +7326,7 @@ function paintOperator(P, L, qz, rem) {
 }
 
 function judgeButtons(a, ok) {
-  const set = (v) => fire(updateDoc(D("quizAnswers", a.id), { judge: v }));
+  const set = (v) => fire(updateDoc(D("quizAnswers", a.id), { judge: v, judgeText: a.text ?? null, judgeAt: serverTimestamp() }));
   return h("span", { class: "judge" },
     h("button", { class: `j ok${ok === true ? " on" : ""}`, onclick: () => set(ok === true ? null : true), title: "正解" }, "○"),
     h("button", { class: `j ng${ok === false ? " on" : ""}`, onclick: () => set(ok === false ? null : false), title: "不正解" }, "×"));
@@ -7287,9 +7343,19 @@ function quizAnswer(data) {
   if (myEffect() === "seal") return toast("封印されているので解答できません", true);
   if (lateLeft() > 0) return toast(`出遅れ中：あと${Math.ceil(lateLeft())}秒`, true);
   const reactionMs = Math.round(performance.now() - QZ.t0);
-  fire(setDoc(D("quizAnswers", `${L.quizId}_${L.index}_${uid}`), {
-    uid, quizId: L.quizId, index: L.index, reactionMs, at: serverTimestamp(), ...data,
-  }));
+  // merge：管理者が付けた○×（judge）を消さずに上書きする（消すとルールで拒否され「送り直す」が失敗する）
+  // 前回（別の回）の同じ問題の解答が残っていたら、その中身（時間切れ・早押しの答えなど）は空にしてから書く
+  const id = `${L.quizId}_${L.index}_${uid}`, old = S.quizAnswersRaw?.get(id);
+  const stale = old && !S.quizAnswers.has(id) ? { text: null, choice: null, order: null, num: null, buzz: null, timeout: null, kanaIn: null, textMs: null } : {};
+  setDoc(D("quizAnswers", id), {
+    ...stale, uid, quizId: L.quizId, index: L.index, reactionMs, at: serverTimestamp(), ...data,
+  }, { merge: true }).catch((e) => {
+    console.error(e);
+    // 受付は「解答中」の間だけ。届いたときに締め切られていたら、分かる言葉で伝える
+    const closed = e?.code === "permission-denied" && (S.live?.phase !== "question" || S.live?.index !== L.index || S.live?.quizId !== L.quizId);
+    toast(closed ? "締め切りに間に合わず、解答は受け付けられませんでした" : errMsg(e), true);
+  });
+  if (!navigator.onLine) toast("オフラインです。電波が戻ったら自動で送信されます");
 }
 
 // 並べ替え・順位当て：項目をタップした順に番号が付き、そろったら送信する。
@@ -7414,7 +7480,7 @@ function buzzPanel(L) {
     const L2 = S.live, k = L2?.q?.kana;
     if (!b || b.disabled || !k || ui.sent || L2.turn?.uid !== uid || L2.phase !== "question" || turnLeft(uid) === 0) return;
     const mine = S.quizAnswers.get(id);
-    if (mine && (typeof mine.judge === "boolean" || mine.timeout)) return;
+    if (mine && (jv(mine) !== null || mine.timeout)) return;
     if ([...kana.typed].length !== Number(b.dataset.pos)) return;
     kana.typed += b.dataset.k;
     sfx("tap");
@@ -7440,7 +7506,7 @@ function updateBuzzPanel() {
   const order = buzzOrder(L.index);
   const rank = order.findIndex((a) => a.uid === uid) + 1;
   const myTurn = L.phase === "question" && L.turn?.uid === uid;
-  const verdict = mine ? (typeof mine.judge === "boolean" ? mine.judge : mine.timeout ? false : null) : null;
+  const verdict = mine ? (jv(mine) !== null ? jv(mine) : mine.timeout ? false : null) : null;
   const sent = ui.sent || !!mine?.text;
   const left = myTurn ? turnLeft(uid) : null;
   if (myTurn) { if (firstTime(`sfx:turn:${ui.id}:${L.turn?.seq ?? 0}`)) { sfx("turn"); ui.root.classList.add("got-turn"); } }
@@ -7864,8 +7930,8 @@ function paintMemberQuiz(full = true) {
       fxs.length ? h("div", { class: "ql-fxlist" }, fxs.map((f) => h("div", null, `${memberName(f.by)} → ${memberName(f.target)}「${SABO_TYPES[f.type]?.label ?? f.type}」`))) : null);
   } else {
     const myShown = isShown(L, uid);
-    const correctNow = myShown ? (q.type === "buzz" ? (typeof mine?.judge === "boolean" ? mine.judge : mine?.timeout ? false : null) : autoJudge({ ...q, answer: L.answer }, mine ?? {}) && !!mine) : null;
-    const judgeOverride = typeof mine?.judge === "boolean" ? mine.judge : null;
+    const correctNow = myShown ? (q.type === "buzz" ? (jv(mine) !== null ? jv(mine) : mine?.timeout ? false : null) : autoJudge({ ...q, answer: L.answer }, mine ?? {}) && !!mine) : null;
+    const judgeOverride = jv(mine);
     const verdict = myShown ? (judgeOverride ?? correctNow) : null;
     const partialHits = myShown && isSeqType(q) && mine && L.answer && judgeOverride == null ? seqHits({ ...q, answer: L.answer }, mine) : 0;
     const blind = fx === "blind";
@@ -7901,7 +7967,7 @@ function paintMemberQuiz(full = true) {
       }
       ta.disabled = locked;
       input = h("div", { class: "ql-textbox" }, ta,
-        h("button", { class: "ql-send", disabled: locked, onclick: () => { if (ta.value.trim()) quizAnswer({ text: ta.value.trim() }); } }, mine ? "送り直す" : "送信"));
+        h("button", { class: "ql-send", disabled: locked, onclick: () => { if (ta.value.trim()) quizAnswer({ text: ta.value.trim() }); }, "data-resend": "" }, mine ? "送り直す" : "送信"));
       if (q.type === "sync") {
         ta.placeholder = "みんなとそろいそうな答え";
         input = h("div", null, h("div", { class: "ql-sub ql-crowd-rule" }, q.syncMode === "top" ? "せーの：いちばん多かった答えが正解" : "せーの：ほかの人と同じ答えなら正解"), input);
@@ -7929,7 +7995,7 @@ function paintMemberQuiz(full = true) {
         }
         inp.disabled = locked;
         const send = () => { const v = Math.floor(Number(inp.value)); if (inp.value === "" || !Number.isFinite(v) || v < 0) return toast("0以上の数字を入力してください", true); quizAnswer({ num: v }); };
-        input = h("div", { class: "ql-textbox" }, inp, h("button", { class: "ql-send", disabled: locked, onclick: send }, mine ? "送り直す" : "送信"));
+        input = h("div", { class: "ql-textbox" }, inp, h("button", { class: "ql-send", disabled: locked, onclick: send, "data-resend": "" }, mine ? "送り直す" : "送信"));
       }
       if (truth != null) input = h("div", null, input, h("div", { class: "ql-status ql-self-res" }, `あなたの${selfCountMode(q) ? "票数" : "順位"}は ${truth}${selfUnit(q, A)} でした`));
     } else if (q.type === "vote" && q.voteMode !== "rank") {
@@ -7967,10 +8033,10 @@ function paintMemberQuiz(full = true) {
   if (L.phase === "results" && firstTime(`qz-res:${L.seq}`)) sfx("result");
   if (L.phase === "reveal" && answerer && q?.type !== "buzz") {
     const myShown = isShown(L, uid);
-    const v = myShown ? (typeof mine?.judge === "boolean" ? mine.judge : autoJudge({ ...q, answer: L.answer }, mine ?? {}) && !!mine) : null;
+    const v = myShown ? (jv(mine) !== null ? jv(mine) : autoJudge({ ...q, answer: L.answer }, mine ?? {}) && !!mine) : null;
     if (myShown && mine && typeof v === "boolean" && firstTime(`sfx:v:${L.seq}`)) { sfx(v ? "ok" : "ng"); quizFlash(el, v ? "ok" : "ng"); }
   }
-  if (L.phase === "reveal" && answerer && q?.type === "buzz" && isShown(L, uid) && mine && typeof mine.judge === "boolean" && firstTime(`sfx:v:${L.seq}`) && firstTime(`sfx:bz-${mine.judge ? "ok" : "ng"}:${L.quizId}_${L.index}_${uid}`)) { sfx(mine.judge ? "ok" : "ng"); quizFlash(el, mine.judge ? "ok" : "ng"); }
+  if (L.phase === "reveal" && answerer && q?.type === "buzz" && isShown(L, uid) && mine && jv(mine) !== null && firstTime(`sfx:v:${L.seq}`) && firstTime(`sfx:bz-${jv(mine) ? "ok" : "ng"}:${L.quizId}_${L.index}_${uid}`)) { sfx(jv(mine) ? "ok" : "ng"); quizFlash(el, jv(mine) ? "ok" : "ng"); }
 }
 
 // 全体の描画や Firestore の更新のたびに呼ぶ（full = false のときはタイマーの表示だけ更新する）
@@ -7993,6 +8059,9 @@ function updateQuizTicks() {
   }
   if (!S.isAdmin) {
     updateBuzzPanel();
+    // v118 送ったあとは「送信」→「送り直す」（入力欄を作り直さないよう、文字だけ書き換える）
+    const myA = S.user && S.quizAnswers.get(`${L.quizId}_${L.index}_${S.user.uid}`);
+    for (const el of document.querySelectorAll(".ql-send[data-resend]")) { const t = myA ? "送り直す" : "送信"; if (el.textContent !== t) el.textContent = t; }
     const late = lateLeft();
     for (const el of document.querySelectorAll("[data-late]")) el.textContent = `出遅れ中：あと ${Math.ceil(late)} 秒`;
     // 出遅れが終わった瞬間に、ボタンを押せるように描き直す
@@ -20149,7 +20218,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v117"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v118"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;

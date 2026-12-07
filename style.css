@@ -5047,3 +5047,14 @@ body:has(> .lobby-fab.up) .shell.single .page { padding-bottom: calc(290px + env
 .hist-sel-bar .hist-sel-del:disabled { opacity: .4; }
 /* v117 問題読み：まだ読んでいない文字は選択・コピーできないように */
 [data-read] .rd-rest { user-select: none; -webkit-user-select: none; }
+/* v118 早押しだけ開始：問題文を出さないときの案内（参加者・表示用の画面） */
+[data-read].read-hidden::before { content: "問題は司会が読み上げます。わかったら早押し！"; display: block; font-size: .7em; font-weight: 600; opacity: .75; letter-spacing: .02em; }
+.op-hidline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* v118 クイズの編集：区切りへ飛ぶボタン（上に貼りつく） */
+.sess-nav { position: sticky; top: 0; z-index: 5; display: flex; gap: 6px; align-items: center; overflow-x: auto; padding: 8px 2px; margin: 8px 0 0; background: var(--bg, #000); scrollbar-width: none; }
+.sess-nav::-webkit-scrollbar { display: none; }
+.sess-nav[hidden] { display: none; }
+.sess-nav-label { flex: none; font-size: 12px; color: var(--label-2); }
+.sess-nav .sess-jump { flex: none; white-space: nowrap; }
+.sess-nav .sess-jump small { opacity: .65; font-weight: 400; }
+
