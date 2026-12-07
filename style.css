@@ -5019,3 +5019,24 @@ body:has(> .lobby-fab.up) .shell.single .page { padding-bottom: calc(290px + env
 .pn-who { display: block; word-break: keep-all; overflow-wrap: anywhere; }
 .pn-who .dot { display: inline-block; vertical-align: .05em; margin-right: 6px; }
 .pn-reason { word-break: keep-all; overflow-wrap: anywhere; }
+
+/* v115 動画編集：PC（幅1100px以上）は3列で並べて見る。列ごとにスクロールし、列の上の項目で中身を切り替える */
+@media (min-width: 1100px) {
+  .vk-page:has(.vk-inner.wide) { overflow: hidden; }
+  .vk-inner.wide { max-width: none; height: 100%; display: flex; flex-direction: column; padding: 12px 24px 0; box-sizing: border-box; }
+  .vk-inner.wide > .gl-head, .vk-inner.wide > .dv-h1, .vk-inner.wide > .vk-sub { flex: none; }
+  .vk-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; padding-bottom: 16px; }
+  .vk-col { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-radius: 16px; background: color-mix(in srgb, var(--cell) 45%, transparent); box-shadow: inset 0 0 0 1px var(--edge); padding: 10px 12px 0; }
+  .vk-ctabs { position: static; flex: none; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; margin: 0 0 10px; padding: 0; background: none; }
+  .vk-ctabs .vk-tab { min-height: 40px; padding: 4px 2px; border-radius: 10px; font-size: 12px; }
+  .vk-ctabs .vk-tab small { font-size: 10px; }
+  .vk-col-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 4px 24px; overscroll-behavior: contain; }
+}
+@media (min-width: 1100px) {
+  .vk-col .vk-add input, .vk-col .vk-add input[data-vk$=who] { flex: 1 1 100%; }
+  .vk-ctabs .vk-tab span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (min-width: 1100px) and (max-width: 1399px) {
+  .vk-ctabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .vk-ctabs .vk-tab { min-height: 36px; }
+}

@@ -2520,7 +2520,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v114"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v115"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -19193,7 +19193,9 @@ function paintDev() {
 // ふだんは読まず、このページを開いている間だけ購読する。
 //   videoKit/memo … { text, by, byName, at }：共有メモ
 //   ほかの文書   … kind：task（編集の分担）/ shot（撮影リスト）/ link（素材・BGM のリンク）/ scene（名場面メモ）
-const VK = { open: false, tab: "color", keys: null, pc: null, memoAt: 0, form: {}, refs: null };
+const VK = { open: false, tab: "color", keys: null, pc: null, memoAt: 0, form: {}, refs: null,
+  cols: ["memo", "shot", "time"], wide: false, rs: null };   // v115 PC（幅1100px以上）は3列で並べて見る。列ごとに項目を選べる
+const vkWide = () => window.innerWidth >= 1100;
 const VK_TABS = [["color", "カラー"], ["memo", "メモ・分担"], ["shot", "撮影リスト"], ["link", "素材・BGM"], ["time", "時刻表"], ["telop", "テロップ"]];
 const VK_CATS = ["素材", "BGM", "効果音", "完成版", "その他"];
 const VK_STATUS = [["todo", "まだ"], ["doing", "作業中"], ["done", "完了"]];
@@ -19232,6 +19234,8 @@ function openVideoPage() {
   listen("videoKit", C("videoKit"), (s) => { if (s) S.videoKit = toMap(s); });
   VK.keys = (e) => { if (e.key === "Escape" && !document.querySelector(".rp") && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? "")) closeVideoPage(); };
   document.addEventListener("keydown", VK.keys);
+  VK.rs = () => { if (vkWide() !== VK.wide) paintVideo(true); };
+  window.addEventListener("resize", VK.rs);
   paintVideo(true);
   el.querySelector(".gl-close")?.focus();
 }
@@ -19239,6 +19243,8 @@ function closeVideoPage() {
   document.querySelector(".vk-page")?.remove();
   if (VK.keys) document.removeEventListener("keydown", VK.keys);
   VK.keys = null;
+  if (VK.rs) window.removeEventListener("resize", VK.rs);
+  VK.rs = null;
   if (!VK.open) return;
   VK.open = false;
   unlisten("videoKit");
@@ -19454,12 +19460,15 @@ function paintVideo(force = false) {
   const el = document.querySelector(".vk-page");
   if (!el || !VK.open) return;
   // 中身が変わっていなければ描き直さない（ゲームの進行のたびに描き直すと、開いているプルダウンが閉じるため）
-  const refs = [S.videoKit, S.playLogs, S.plans, S.members, S.pcolors, S.config, VK.tab, !!S.meta.videoKit];
+  const wide = vkWide();
+  const refs = [S.videoKit, S.playLogs, S.plans, S.members, S.pcolors, S.config, VK.tab, !!S.meta.videoKit, wide, VK.cols.join()];
   if (!force && VK.refs && refs.every((x, i) => x === VK.refs[i])) return;
   VK.refs = refs;
   const act = document.activeElement?.dataset?.vk;
   const sel = act && typeof document.activeElement.selectionStart === "number" ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   const y = el.scrollTop;
+  const ys = [...el.querySelectorAll(".vk-col-body")].map((b) => b.scrollTop);
+  VK.wide = wide;
   const shots = vkItems("shot"), tasks = vkItems("task");
   const badge = {
     color: (() => { const n = sortedMembers().filter((m) => !pColor(m.id)).length; return n ? `色なし${n}` : ""; })(),
@@ -19470,20 +19479,39 @@ function paintVideo(force = false) {
     telop: "",
   };
   const loading = !S.meta.videoKit;
-  const body = loading && VK.tab !== "color" && VK.tab !== "telop" ? [h("p", { class: "cell-sub vk-lead" }, "読み込んでいます…")]
-    : VK.tab === "memo" ? vkMemoTab() : VK.tab === "shot" ? vkShotTab() : VK.tab === "link" ? vkLinkTab() : VK.tab === "time" ? vkTimeTab() : VK.tab === "telop" ? vkTelopTab() : vkColorTab();
+  const bodyOf = (t) => loading && t !== "color" && t !== "telop" ? [h("p", { class: "cell-sub vk-lead" }, "読み込んでいます…")]
+    : t === "memo" ? vkMemoTab() : t === "shot" ? vkShotTab() : t === "link" ? vkLinkTab() : t === "time" ? vkTimeTab() : t === "telop" ? vkTelopTab() : vkColorTab();
+  const tabIn = (k, on, extra) => h("button", {
+    type: "button", role: "tab", class: `vk-tab${on ? " on" : ""}`, "aria-selected": String(on), ...extra,
+  }, h("span", null, VK_TABS.find(([x]) => x === k)[1]), badge[k] !== "" ? h("small", null, String(badge[k])) : null);
+  // PC：3列。列の上の項目を押すと、その列だけ切り替わる（ほかの列に出ている項目を選ぶと、2つの列を入れ替える）
+  const pick = (i, k) => {
+    if (VK.cols[i] === k) return;
+    const j = VK.cols.indexOf(k);
+    if (j >= 0) VK.cols[j] = VK.cols[i];
+    VK.cols[i] = k;
+    paintVideo(true);
+    const b = document.querySelectorAll(".vk-col-body")[i]; if (b) b.scrollTop = 0;
+  };
+  const main = wide
+    ? h("div", { class: "vk-cols" }, VK.cols.map((t, i) => h("section", { class: "vk-col", "aria-label": `${i + 1}列目：${VK_TABS.find(([x]) => x === t)[1]}` },
+        h("div", { class: "vk-tabs vk-ctabs", role: "tablist", "aria-label": `${i + 1}列目に出す項目` },
+          VK_TABS.map(([k]) => tabIn(k, t === k, { "data-vk-col": String(i), "data-vk-tab": k, onclick: () => pick(i, k) }))),
+        h("div", { class: "vk-body vk-col-body", role: "tabpanel" }, bodyOf(t)))))
+    : null;
   const names = [...new Set([...ADMIN_IDS.map((_, i) => `管理者${i + 1}`), ...sortedMembers().map((m) => m.name).filter(Boolean)])];
   setKids(el, h("div", { class: "dev-inner vk-inner" },
     h("div", { class: "gl-head" }, h("div", { class: "gl-title" }, "動画編集（管理者だけ）"), h("button", { class: "ql-close gl-close", type: "button", "aria-label": "閉じる", onclick: closeVideoPage }, icon("xmark"))),
     h("h1", { class: "dv-h1" }, "動画編集"),
     h("p", { class: "vk-sub" }, `${profileName(S.pid)}・管理者で共有（参加者には見えません）`),
-    h("div", { class: "vk-tabs", role: "tablist", "aria-label": "動画編集の項目" }, VK_TABS.map(([k, l]) => h("button", {
-      type: "button", role: "tab", class: `vk-tab${VK.tab === k ? " on" : ""}`, "aria-selected": String(VK.tab === k), "data-vk-tab": k,
-      onclick: () => { if (VK.tab === k) return; VK.tab = k; paintVideo(true); document.querySelector(".vk-page")?.scrollTo(0, 0); },
-    }, h("span", null, l), badge[k] !== "" ? h("small", null, String(badge[k])) : null))),
+    wide ? null : h("div", { class: "vk-tabs", role: "tablist", "aria-label": "動画編集の項目" }, VK_TABS.map(([k]) => tabIn(k, VK.tab === k, {
+      "data-vk-tab": k, onclick: () => { if (VK.tab === k) return; VK.tab = k; paintVideo(true); document.querySelector(".vk-page")?.scrollTo(0, 0); },
+    }))),
     h("datalist", { id: "vk-names" }, names.map((n) => h("option", { value: n }))),
-    h("div", { class: "vk-body", role: "tabpanel" }, body)));
+    wide ? main : h("div", { class: "vk-body", role: "tabpanel" }, bodyOf(VK.tab))));
+  el.firstChild?.classList.toggle("wide", wide);
   el.scrollTop = y;
+  el.querySelectorAll(".vk-col-body").forEach((b, i) => { if (ys[i]) b.scrollTop = ys[i]; });
   if (act) {
     const f = el.querySelector(`[data-vk="${act}"]`);
     if (f) { f.focus({ preventScroll: true }); if (sel) try { f.setSelectionRange(...sel); } catch {} }
@@ -19972,7 +20000,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v114"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v115"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;
