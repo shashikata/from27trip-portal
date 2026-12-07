@@ -413,6 +413,11 @@ input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; }
 .desk-title { font-size: 17px; font-weight: 600; white-space: nowrap; }
 .badge.static { position: static; }
 .desk-bar .status { margin: 0 0 0 8px; padding: 5px 10px; }
+.status-s { display: none; }
+.desk-bar .status { flex: none; white-space: nowrap; }
+.desk-bar .status .status-t { display: none; }
+.desk-bar .status .status-s { display: inline; }
+@media (max-width: 1599px) { .desk-bar .status .status-s { display: none; } .desk-bar .status { padding: 5px 8px; } }
 .desk-actions { margin-left: auto; display: flex; gap: 4px; }
 .desk-btn {
   display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent;
@@ -5058,3 +5063,7 @@ body:has(> .lobby-fab.up) .shell.single .page { padding-bottom: calc(290px + env
 .sess-nav .sess-jump { flex: none; white-space: nowrap; }
 .sess-nav .sess-jump small { opacity: .65; font-weight: 400; }
 
+/* v118 参加者のクイズ画面：タイトルと「第◯問」を縦に並べ、長いタイトルでも右のボタンや下の行と重ならないように */
+.ql-titles { flex: 1; min-width: 0; }
+.ql-titles .ql-title { overflow-wrap: anywhere; }
+.ql-titles .ql-meta { position: static; margin-top: 2px; }

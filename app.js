@@ -7,7 +7,7 @@ import {
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
   collection, doc, query, where, onSnapshot, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, deleteField,
-  writeBatch, serverTimestamp, arrayUnion, increment, orderBy, limit, runTransaction, Bytes, arrayRemove,
+  writeBatch, serverTimestamp, arrayUnion, increment, orderBy, limit, runTransaction, Bytes, arrayRemove, disableNetwork, enableNetwork,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, APP_TITLE, EMAIL_DOMAIN, ADMIN_IDS, USE_EMULATOR, ACCOUNT_SWITCH, OWNER_ADMIN, ADMIN_SWITCH } from "./config.js";
 
@@ -5467,6 +5467,9 @@ function settleBets(bets, rows, cfg) {
   return out;
 }
 const QTYPE = { choice: "4択", text: "記述", buzz: "早押し", order: "並べ替え", vote: "投票当て", maj: "多数派", sync: "せーの" };
+// v118 みんはや式（ひらがなを1文字ずつ選ぶ早押し）は、データ上は早押し（type: "buzz", input: "kana"）。選ぶ欄と表示では別の種類として出す
+const QTYPE_MENU = [["choice", "4択"], ["text", "記述"], ["buzz", "早押し"], ["kana", "みんはや式（1文字ずつ選ぶ早押し）"], ["order", "並べ替え"], ["vote", "投票当て"], ["maj", "多数派"], ["sync", "せーの"]];
+const qTypeName = (q) => (q?.type === "buzz" && (q.input === "kana" || (q.kana && typeof q.kana === "object")) ? "みんはや式" : QTYPE[q?.type] ?? "");
 // 多数派（maj）：q.choices（2〜4個）から1つ選ぶ。正解はない。majMode "major" は いちばん多く選ばれた答えの人、"minor" は いちばん少なかった答えの人が正解
 //                （全部が同じ人数のときは、多数派も少数派もいないので全員×。全員が同じ答えのときは、多数派なら全員○・少数派なら全員×）
 // せーの（sync）：自由に書いた答えが、ほかの人とそろったら正解。syncMode "pair" は 2人以上そろった答えすべて、"top" は いちばん多かった答えだけ
@@ -5481,6 +5484,9 @@ const CHOICE_MARKS = ["A", "B", "C", "D"];
 
 function listenLiveQuiz() {
   listen("live", D("live", "quiz"), (s) => {
+    // v118 通信のつなぎ直しの瞬間などに、端末の控えから手元より古い内容（「なし」や前の出題）が届いても、持っている進行状態は消さない
+    // （進行状態の文書は消さず、終わりは phase: "off" で表すので、控えの「なし」が正しいことはない）
+    if (s?.metadata.fromCache && !s.metadata.hasPendingWrites && S.live && (!s.exists() || (s.data().seq ?? 0) < (S.live.seq ?? 0))) return;
     const prev = S.live;
     S.live = s?.exists() ? s.data({ serverTimestamps: "estimate" }) : null;
     const L = S.live;
@@ -6190,6 +6196,25 @@ const PRACTICE_QUIZ = [
   ["多数派", CROWD_SAMPLES.maj.slice(0, 5).map(([text, choices], k) => ({ type: "maj", text, choices: [...choices], majMode: k >= 3 ? "minor" : "major" }))],
   ["せーの", CROWD_SAMPLES.sync.slice(0, 5).map((text, k) => ({ type: "sync", text, syncMode: k === 4 ? "top" : "pair" }))],
 ];
+// v118 みんはや式だけの練習用（10問）。文字数・候補の数・1文字の時間を少しずつ変えてある（小さい「っ」「ょ」も含む）
+const PRACTICE_KANA = [
+  ["日本でいちばん人口が多い都道府県は？", "東京都", "とうきょうと", 4, 3],
+  ["水を電気分解したとき、陰極から出てくる気体は？", "水素", "すいそ", 4, 3],
+  ["太陽系で、太陽にいちばん近い惑星は？", "水星", "すいせい", 4, 3],
+  ["日本で2番目に高い山は？", "北岳", "きただけ", 6, 3],
+  ["英語で「りんご」は？", "アップル", "あっぷる", 6, 3],
+  ["将棋で、成ると「と金」になる駒は？", "歩兵", "ふひょう", 6, 3],
+  ["日本の最南端の島は？", "沖ノ鳥島", "おきのとりしま", 6, 4],
+  ["「春はあけぼの」で始まる随筆は？", "枕草子", "まくらのそうし", 8, 4],
+  ["『源氏物語』の作者は誰？", "紫式部", "むらさきしきぶ", 8, 4],
+  ["鎌倉幕府を開いた人物は誰？", "源頼朝", "みなもとのよりとも", 8, 4],
+];
+function practiceKanaQuizDoc() {
+  const stamp = Date.now().toString(36);
+  const sx = { ...newSession(0), id: `k${stamp}`, name: "みんはや式" };
+  const questions = PRACTICE_KANA.map(([text, answer, kana, kanaN, kanaSec]) => ({ ...newQuestion("buzz"), type: "buzz", input: "kana", text, answer, kana, kanaN, kanaSec, session: sx.id }));
+  return { title: "練習用 みんはや式クイズ（10問）", answerers: null, sessions: [sx], questions, noLog: true, order: Date.now() };
+}
 function practiceQuizDoc() {
   const stamp = Date.now().toString(36);
   const sessions = [], questions = [];
@@ -6214,6 +6239,11 @@ function quizManager({ withTitle = true } = {}) {
     const ref = doc(C("quizzes"));
     await setDoc(ref, practiceQuizDoc());
     toast("練習用のクイズを作りました");
+  }
+  async function createPracticeKana() {
+    if (!confirm("練習用のみんはや式クイズ（10問）を作りますか？\n早押しで解答権を取ったら、答えのよみを1文字ずつ候補のボタンから選んで答えます。\nテスト用なので「履歴を残さない」がオンになっています。")) return;
+    await setDoc(doc(C("quizzes")), practiceKanaQuizDoc());
+    toast("練習用のみんはや式クイズを作りました");
   }
   async function createQuiz() {
     const ref = doc(C("quizzes"));
@@ -6260,6 +6290,7 @@ function quizManager({ withTitle = true } = {}) {
       )) : emptyState("quiz", "クイズはまだありません", "「新しいクイズ」から作れます。"),
       h("button", { class: "btn-filled", onclick: () => guard(null, createQuiz) }, icon("plus"), "新しいクイズ"),
       h("button", { class: "btn-small ghost practice-quiz", onclick: () => guard(null, createPracticeQuiz) }, icon("plus"), "練習用のクイズを作る（全方式 各5問）"),
+      h("button", { class: "btn-small ghost practice-kana", onclick: () => guard(null, createPracticeKana) }, icon("plus"), "練習用のみんはや式クイズを作る（10問）"),
     );
   }
 
@@ -6391,10 +6422,12 @@ function quizManager({ withTitle = true } = {}) {
       h("button", { class: "btn-small ghost add-session", onclick: () => { d.sessions.push(newSession(d.sessions.length)); touch(); paintQuestions(); } }, icon("plus"), "区切りを追加（B問題…）")); };
     function questionEditor(q, i) {
       // 種類が7つあり、横並びのボタンではスマホの幅に入らないので選ぶ欄にする
-      const type = h("select", { class: "inline-select q-type", "aria-label": "問題の種類" }, Object.entries(QTYPE).map(([value, label]) => h("option", { value }, label)));
-      type.value = q.type;
+      const type = h("select", { class: "inline-select q-type", "aria-label": "問題の種類" }, QTYPE_MENU.map(([value, label]) => h("option", { value }, label)));
+      type.value = isKanaQ(q) ? "kana" : q.type;
       type.addEventListener("change", () => {
-        q.type = type.value;
+        const kana = type.value === "kana";
+        q.type = kana ? "buzz" : type.value;
+        if (kana) { q.input = "kana"; q.kanaN ??= 6; q.kanaSec ??= 3; q.kana ??= ""; } else if (q.type === "buzz") q.input = "text";
         if (q.type === "choice" && typeof q.answer !== "number") q.answer = 0;
         if (q.type !== "choice" && typeof q.answer === "number") q.answer = "";
         if (q.type === "buzz" && !q.time) q.time = 0;
@@ -6809,11 +6842,24 @@ function paintPresenter(full = true) {
   if (!L || !qz) {
     // 通知が届かないまま待ち続けないように、3秒たったら直接読みに行く
     if (P.dataset.state !== "wait") QZ.waitSince = Date.now();
+    // v118 購読の通り道（watch）が古い時点のまま固まり、開始の書き込みがサーバーにあるのに届かないことがあった
+    // （同じ通り道を通る getDoc / getDocFromServer も古い内容を返す）。3秒待っても届かないときは、通り道を通らない
+    // トランザクションの読み込みでサーバーに直接確かめ、手元と違えばその内容を使って、通信をつなぎ直す（固まった通り道を作り直す）。
+    // また、ほかに描き直すきっかけがなくても待ち続けないよう、待っている間は1秒ごとに見直す
     if (!L && Date.now() - (QZ.waitSince ?? 0) > 3000 && !QZ.waitFetch) {
       QZ.waitFetch = true;
-      getDoc(liveRef()).then((d) => { if (!S.live && d.exists()) { S.live = d.data({ serverTimestamps: "estimate" }); syncQuizAnswers(); paintQuizLive(); } })
-        .catch(() => {}).finally(() => { QZ.waitFetch = false; QZ.waitSince = Date.now(); });
+      runTransaction(db, (tx) => tx.get(liveRef())).then(async (d) => {
+        if (!d.exists()) return; // まだ本当にサーバーに無い（書き込みが届くのを待つ）
+        const v = d.data({ serverTimestamps: "estimate" });
+        if (S.live && S.live.seq === v.seq && S.live.phase === v.phase) return; // 購読と同じ内容（通り道は固まっていない）
+        S.live = v;
+        syncQuizAnswers(); paintQuizLive();
+        // 送信待ちの書き込みは、つなぎ直しても消えずに送られる
+        if (Date.now() - (QZ.netReset ?? 0) > 15000) { QZ.netReset = Date.now(); await disableNetwork(db); await enableNetwork(db); }
+        else { unlisten("live"); listenLiveQuiz(); }
+      }).catch(() => {}).finally(() => { QZ.waitFetch = false; QZ.waitSince = Date.now(); });
     }
+    if (!QZ.waitTimer) QZ.waitTimer = setTimeout(() => { QZ.waitTimer = null; if (QZ.presenter?.dataset.state === "wait") paintQuizLive(); }, 1000);
     P.dataset.state = "wait";
     P.replaceChildren(h("div", { class: "pr-lobby" }, h("div", { class: "pr-sub" }, "準備中…"),
       h("button", { class: "pr-btn ghost", onclick: closePresenter }, "閉じる")));
@@ -7038,7 +7084,7 @@ function paintDisplay(P, L, qz, rem) {
     L.phase === "lobby" || L.phase === "results" ? null : h("div", { class: "pr-meta" },
       (L.sessions?.length ?? 0) > 1 ? h("span", { class: "pr-badge session" }, sessionAt(L, L.index)?.name ?? "") : null,
       h("span", { class: "pr-badge" }, `第${L.index + 1}問 / ${qz.questions.length}`),
-      h("span", { class: `pr-badge type-${q?.type}` }, QTYPE[q?.type] ?? ""),
+      h("span", { class: `pr-badge type-${q?.type}` }, qTypeName(q)),
       h("span", { class: "pr-badge" }, `${q?.points ?? 10}点`),
       L.phase === "closed" ? h("span", { class: "pr-badge closed" }, "締切") : null,
       L.phase === "reading" ? h("span", { class: "pr-badge reading" }, "問題") : null),
@@ -7197,7 +7243,7 @@ function paintOperator(P, L, qz, rem) {
 
   const head = h("div", { class: "op-head" },
     h("div", null, h("div", { class: "op-title" }, L.title),
-      h("div", { class: "op-sub" }, L.phase === "lobby" || L.phase === "results" ? phaseLabel : `${sessionAt(L, L.index)?.name ?? ""} 第${L.index + 1}問 / ${qz.questions.length} ・ ${QTYPE[q?.type]} ・ ${phaseLabel}`)),
+      h("div", { class: "op-sub" }, L.phase === "lobby" || L.phase === "results" ? phaseLabel : `${sessionAt(L, L.index)?.name ?? ""} 第${L.index + 1}問 / ${qz.questions.length} ・ ${qTypeName(q)} ・ ${phaseLabel}`)),
     rem != null ? h("div", { class: `op-timer${rem <= 5 ? " hurry" : ""}` }, `${Math.ceil(rem)}秒`) : null,
     h("button", { class: "text-btn", onclick: () => openPresenter("display") }, "表示用に切り替え"),
     h("button", { class: "text-btn", onclick: closePresenter }, "閉じる"));
@@ -7210,7 +7256,7 @@ function paintOperator(P, L, qz, rem) {
     const t = toggle(wantsRead(qz, nextIndex));
     t.addEventListener("change", () => { QZ.readPlan.set(k, t.checked); paintQuizLive(); });
     return h("div", { class: "card op-next" },
-      h("div", { class: "op-next-head" }, h("span", { class: "op-next-label" }, "次の問題"), `第${nextIndex + 1}問 ・ ${QTYPE[nq.type]} ・ ${nq.points ?? 10}点`),
+      h("div", { class: "op-next-head" }, h("span", { class: "op-next-label" }, "次の問題"), `第${nextIndex + 1}問 ・ ${qTypeName(nq)} ・ ${nq.points ?? 10}点`),
       h("div", { class: "op-next-text" }, nq.text || "（問題文なし）"),
       nq.type === "choice"
         ? h("div", { class: "op-next-sub" }, (nq.choices ?? []).map((c, k2) => `${CHOICE_MARKS[k2]} ${c}`).join("　"), "　→ 正解 ", CHOICE_MARKS[nq.answer] ?? "?")
@@ -7855,7 +7901,7 @@ function quizFlash(el, kind) {
 // 新しい問題が出たときの帯（「Q3 ・ 早押し」など）
 function quizBanner(L) {
   if (matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-  const el = h("div", { class: "cx-banner qz-banner" }, h("div", { class: "cx-banner-in" }, h("span", { class: "cx-banner-ic" }, sessionAt(L, L.index)?.name ?? "QUESTION"), h("b", null, `Q${L.index + 1}`), h("small", null, `${QTYPE[L.q?.type] ?? ""} ・ ${L.q?.points ?? 10}点`)));
+  const el = h("div", { class: "cx-banner qz-banner" }, h("div", { class: "cx-banner-in" }, h("span", { class: "cx-banner-ic" }, sessionAt(L, L.index)?.name ?? "QUESTION"), h("b", null, `Q${L.index + 1}`), h("small", null, `${qTypeName(L.q)} ・ ${L.q?.points ?? 10}点`)));
   document.body.append(el);
   setTimeout(() => el.remove(), 1700);
 }
@@ -7895,8 +7941,10 @@ function paintMemberQuiz(full = true) {
   const readingNow = L.phase === "reading";
 
   const head = h("div", { class: "ql-head" },
-    h("div", { class: "ql-title" }, L.title, answerer ? null : h("span", { class: "ql-watch" }, "観戦")),
-    L.phase === "lobby" || L.phase === "results" ? null : h("div", { class: "ql-meta" }, `${sessionAt(L, L.index)?.name ?? ""} 第${L.index + 1}問 / ${L.total} ・ ${QTYPE[q?.type] ?? ""} ・ ${q?.points ?? 10}点`),
+    // v118 タイトルと「第◯問」を縦に並べる（長いタイトルが2行になっても重ならないように）
+    h("div", { class: "ql-titles" },
+      h("div", { class: "ql-title" }, L.title, answerer ? null : h("span", { class: "ql-watch" }, "観戦")),
+      L.phase === "lobby" || L.phase === "results" ? null : h("div", { class: "ql-meta" }, `${sessionAt(L, L.index)?.name ?? ""} 第${L.index + 1}問 / ${L.total} ・ ${qTypeName(q)} ・ ${q?.points ?? 10}点`)),
     h("button", { class: `ql-sfx${SFX.on ? " on" : ""}`, "aria-label": SFX.on ? "効果音をオフにする" : "効果音をオンにする", "aria-pressed": String(SFX.on), onclick: () => { sfxSet(!SFX.on); QZ.lastPaint = null; paintMemberQuiz(); } }, "♪", h("small", null, SFX.on ? "ON" : "OFF")),
     h("button", { class: "ql-close", "aria-label": "閉じる", onclick: () => { QZ.hidden = true; paintMemberQuiz(); } }, icon("xmark")));
   const qt = myQTime(L, true) || 1;
@@ -11649,7 +11697,7 @@ function exportBuild(parts) {
             else if (q.type === "vote") ans = h("p", null, `アンケート「${S.polls.get(q.pollId)?.question ?? "未設定"}」の結果（${q.voteMode === "rank" ? `上位${seqLen(q)}位の順番` : q.voteMode === "self" ? `自分の${selfCountMode(q) ? "票数" : "順位"}` : "1位"}）　`, answerLabel(q, revealAnswerOf(q)));
             else ans = h("p", null, "正解：", q.answer || "（未設定）");
             return h("div", { class: "rp-q" },
-              h("div", { class: "rp-qhead" }, h("b", null, `第${i + 1}問`), se ? h("span", null, se) : null, h("span", null, QTYPE[q.type] ?? q.type), h("span", null, `${q.points ?? 10}点`), q.time ? h("span", null, `${q.time}秒`) : null),
+              h("div", { class: "rp-qhead" }, h("b", null, `第${i + 1}問`), se ? h("span", null, se) : null, h("span", null, qTypeName(q) || q.type), h("span", null, `${q.points ?? 10}点`), q.time ? h("span", null, `${q.time}秒`) : null),
               h("p", { class: "rp-qtext" }, q.text || "（問題文なし）"), ans);
           }));
       }) : none());
@@ -18083,7 +18131,7 @@ function quizArchive(qz, rows, partial) {
     kind: "quiz", title: qz.title || "クイズ", quizId: qz.id, run: L.run ?? null, startedAt: L.run ?? null, endedAt: nowS(), partial: !!partial,
     names: Object.fromEntries([...uids].map((u) => [u, memberName(u)])),
     questions: qz.questions.map((q, i) => ({
-      i, type: q.type, text: q.text ?? "", points: Number(q.points ?? 10) || 0, session: sessionAt(L, i)?.name ?? "",
+      i, type: q.type, ...(isKanaQ(q) ? { input: "kana" } : {}), text: q.text ?? "", points: Number(q.points ?? 10) || 0, session: sessionAt(L, i)?.name ?? "",
       choices: q.type === "choice" || q.type === "order" || q.type === "maj" ? (q.choices ?? []).map((c) => c ?? "") : q.type === "vote" ? voteResult(q).texts : [],
       answer: q.type === "choice" ? `${CHOICE_MARKS[q.answer] ?? ""}：${q.choices?.[q.answer] ?? ""}` : q.type === "order" || q.type === "vote" || isCrowd(q) ? answerLabel(q, revealAnswerOf(q, i)) : String(q.answer ?? ""),
       correct: q.type === "choice" && typeof q.answer === "number" ? q.answer : null,
@@ -18176,7 +18224,7 @@ function plTimeline(P) {
     if (!open && !as.length) continue;
     const okN = as.filter((a) => a.ok === true).length;
     const fast = as.filter((a) => a.ok === true && a.ms).sort((a, b) => a.ms - b.ms)[0];
-    out.push({ t: open?.t ?? as[0]?.t ?? null, text: `第${q.i + 1}問（${QTYPE[q.type] ?? ""}・${q.points}点）：${q.text}` });
+    out.push({ t: open?.t ?? as[0]?.t ?? null, text: `第${q.i + 1}問（${qTypeName(q)}・${q.points}点）：${q.text}` });
     out.push({ t: rev?.t ?? null, text: `正解：${q.answer || "（なし）"}　正解 ${okN}人 / 回答 ${as.length}人${fast ? `　最速 ${plName(P, fast.uid)}（${(fast.ms / 1000).toFixed(2)}秒）` : ""}`,
       sub: as.map((a) => `${plName(P, a.uid)}：${a.ans}${a.ok === true ? "（○）" : a.ok === false ? "（×）" : ""}${a.pts ? ` ${signed(a.pts)}点` : ""}`).join("\n") });
   }
@@ -18393,7 +18441,7 @@ function replayScenes(P) {
     P.questions.forEach((q, n) => {
       const as = P.answers.filter((a) => a.i === q.i);
       if (!as.length && !(P.marks ?? []).some((m) => m.i === q.i)) return;
-      const head = h("div", { class: "rp-qhead" }, h("span", { class: "rp-qno" }, `Q${q.i + 1}`), h("span", { class: "rp-tag" }, QTYPE[q.type] ?? ""), h("span", { class: "rp-tag" }, `${q.points}点`), q.session ? h("span", { class: "rp-dim" }, q.session) : null);
+      const head = h("div", { class: "rp-qhead" }, h("span", { class: "rp-qno" }, `Q${q.i + 1}`), h("span", { class: "rp-tag" }, qTypeName(q)), h("span", { class: "rp-tag" }, `${q.points}点`), q.session ? h("span", { class: "rp-dim" }, q.session) : null);
       add(`第${q.i + 1}問`, 5, () => h("div", { class: "rp-q" }, head.cloneNode(true), h("div", { class: "rp-qtext" }, q.text || "（問題文なし）"),
         q.type === "choice" ? h("div", { class: "rp-choices" }, q.choices.map((c, k) => h("div", { class: "rp-choice", style: `--c:${CHOICE_COLORS[k]};--d:${0.3 + k * 0.15}s` }, h("b", null, CHOICE_MARKS[k]), c)))
           : q.choices?.length ? h("div", { class: "rp-items" }, q.choices.map((c, k) => h("span", { style: `--d:${0.3 + k * 0.1}s` }, c))) : null));
@@ -19932,9 +19980,14 @@ function paintStatus(status) {
   const offline = !navigator.onLine || Object.values(S.meta).some((m) => m.cache);
   const pending = Object.values(S.meta).some((m) => m.pending);
   status.hidden = !offline && !pending;
+  const long = pending ? "未送信の変更があります。電波が戻ると自動で送信されます。" : "オフライン — 最後に受信した内容を表示しています";
+  status.title = long;
+  status.setAttribute("aria-label", long);
+  // PC のヘッダーは横幅に余裕がないので短い文（.status-s）だけを1行で出す（長い文はマウスを乗せると出る）
   status.replaceChildren(
     icon(pending ? "clock" : "wifiOff"),
-    pending ? "未送信の変更があります。電波が戻ると自動で送信されます。" : "オフライン — 最後に受信した内容を表示しています",
+    h("span", { class: "status-t" }, long),
+    h("span", { class: "status-s" }, pending ? "未送信あり" : "オフライン"),
   );
 }
 
