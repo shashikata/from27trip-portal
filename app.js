@@ -2520,7 +2520,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v115"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v116"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -5358,7 +5358,7 @@ const quizAutoCfg = (qz) => ({ on: false, closeAll: true, revealSec: 4, nextSec:
 function liveBase(qz) {
   const sessions = quizSessions(qz);
   return {
-    quizId: qz.id, title: qz.title, total: qz.questions.length, answerers: quizAnswerersAll(qz), watch: !!qz.watch,
+    quizId: qz.id, title: qz.title, total: qz.questions.length, answerers: quizAnswerersAll(qz), watch: !!qz.watch, noLog: !!qz.noLog,
     sabo: saboCfg(qz), bet: betCfg(qz), sessions: sessions.map((s) => ({ ...s, ans: sessAnswerers(qz, s) })),
     qMeta: qz.questions.map((q) => ({ s: sessions.some((s) => s.id === q.session) ? q.session : sessions[0].id, t: q.type, time: Number(q.time) || 0 })),
   };
@@ -5983,7 +5983,7 @@ function quizFinish(qz) {
   if (S.live?.betWin?.open) bets = resolveBets(qz, b, base);
   if (S.live?.bet?.on) settleInto(b, qz, bets, rows, base.bet);
   b.update(liveRef(), { phase: "results", scores: rows.map(({ uid, score }) => ({ uid, score })), saboWin: null, betWin: null, slide: null });
-  b.set(D("playLogs", `quiz_${S.live?.run ?? nowS()}`), quizArchive(qz, rows, false));
+  if (!qz.noLog) b.set(D("playLogs", `quiz_${S.live?.run ?? nowS()}`), quizArchive(qz, rows, false));
   fire(b.commit());
 }
 
@@ -6056,7 +6056,7 @@ function quizEnd() {
   QZ.endArm = 0;
   // 結果発表の前に終えたときも、そこまでの記録を残す（解答が1件もなければ残さない）
   const L0 = S.live, qz0 = L0 && S.quizzes.get(L0.quizId);
-  if (qz0 && L0.run && L0.phase !== "results" && !S.playLogs.has(`quiz_${L0.run}`) && S.quizAnswers.size)
+  if (qz0 && !qz0.noLog && L0.run && L0.phase !== "results" && !S.playLogs.has(`quiz_${L0.run}`) && S.quizAnswers.size)
     fire(setDoc(D("playLogs", `quiz_${L0.run}`), quizArchive(qz0, quizScores(qz0), true)));
   updateDoc(liveRef(), { phase: "off" })
     .then(() => toast("クイズを終了しました"))
@@ -6117,6 +6117,65 @@ const CROWD_SAMPLES = {
     "コンビニで買うものといえば？", "「おにぎりの具」といえば？", "「白いもの」といえば？", "「動物」といえば？", "「朝ごはん」といえば？"],
 };
 
+// v116 練習用クイズ：全部の方式（4択・記述・早押し・早押し1文字ずつ・並べ替え・投票当て・多数派・せーの）を5問ずつ。
+// 方式ごとに区切りを分ける。投票当てはもとにするアンケートが要るので、アンケートは空のまま作る（編集画面で選ぶ）
+const PRACTICE_QUIZ = [
+  ["4択", [
+    ["日本でいちばん高い山は？", { choices: ["富士山", "北岳", "奥穂高岳", "槍ヶ岳"], answer: 0 }],
+    ["日本の都道府県の数は？", { choices: ["43", "45", "47", "49"], answer: 2 }],
+    ["日本でいちばん面積が大きい都道府県は？", { choices: ["北海道", "岩手県", "福島県", "長野県"], answer: 0 }],
+    ["1年でいちばん昼が長い日（日本）は？", { choices: ["春分", "夏至", "秋分", "冬至"], answer: 1 }],
+    ["1気圧で水が沸騰する温度は、およそ何℃？", { choices: ["80℃", "90℃", "100℃", "120℃"], answer: 2 }],
+  ].map(([text, x]) => ({ type: "choice", text, ...x }))],
+  ["記述", [
+    ["太陽系でいちばん大きい惑星は？", "木星/もくせい"],
+    ["日本でいちばん長い川は？", "信濃川/しなのがわ"],
+    ["化学式 H₂O で表される物質は？", "水/みず"],
+    ["三角形の内角の和は何度？", "180/180度/180°/百八十度"],
+    ["うるう年ではない年は、1年が何日？", "365/365日"],
+  ].map(([text, answer]) => ({ type: "text", text, answer }))],
+  ["早押し", [
+    ["元素記号「Fe」で表される元素は何？", "鉄/てつ"],
+    ["小説『吾輩は猫である』の作者は誰？", "夏目漱石/なつめそうせき"],
+    ["光の三原色は、赤・緑とあと1つは何色？", "青/あお/ブルー"],
+    ["日本の国鳥は何？", "キジ/きじ/雉"],
+    ["二十四節気で、1年でいちばん昼が短い日を何という？", "冬至/とうじ"],
+  ].map(([text, answer]) => ({ type: "buzz", text, answer }))],
+  ["早押し（1文字ずつ）", [
+    ["日本でいちばん大きい湖は？", "琵琶湖", "びわこ"],
+    ["小説『走れメロス』の作者は誰？", "太宰治", "だざいおさむ"],
+    ["元素記号「Au」で表される元素は何？", "金", "きん"],
+    ["地球のまわりを回る、ただ1つの天然の衛星は？", "月", "つき"],
+    ["江戸幕府を開いた人物は誰？", "徳川家康", "とくがわいえやす"],
+  ].map(([text, answer, kana]) => ({ type: "buzz", text, answer, input: "kana", kana, kanaN: 6, kanaSec: 3 }))],
+  ["並べ替え", [
+    ["太陽に近い順に並べてください", ["水星", "金星", "地球", "火星"]],
+    ["時代の古い順に並べてください", ["縄文時代", "弥生時代", "古墳時代", "飛鳥時代"]],
+    ["短い順に並べてください", ["1ミリメートル", "1センチメートル", "1メートル", "1キロメートル"]],
+    ["県庁所在地（道庁・都庁を含む）が北にある順に並べてください", ["北海道", "宮城県", "東京都", "沖縄県"]],
+    ["1年の中で早い順に並べてください", ["節分", "ひな祭り", "こどもの日", "七夕"]],
+  ].map(([text, choices]) => ({ type: "order", text, choices, partial: true }))],
+  ["投票当て", [
+    ["この旅行でいちばん早起きしそうな人は？（1位を当てる）", { voteMode: "top" }],
+    ["いちばん方向音痴そうな人は？（1位を当てる）", { voteMode: "top" }],
+    ["料理が上手そうな人の上位3人を、順番どおりに当ててください", { voteMode: "rank", rankN: 3, partial: true }],
+    ["「いちばん写真を撮りそうな人」で、あなたは何位？", { voteMode: "self", selfKind: "rank" }],
+    ["「盛り上げ役」で、あなたに入った票数は？", { voteMode: "self", selfKind: "count" }],
+  ].map(([text, x]) => ({ type: "vote", text, pollId: null, rankN: 3, partial: false, ...x }))],
+  ["多数派", CROWD_SAMPLES.maj.slice(0, 5).map(([text, choices], k) => ({ type: "maj", text, choices: [...choices], majMode: k >= 3 ? "minor" : "major" }))],
+  ["せーの", CROWD_SAMPLES.sync.slice(0, 5).map((text, k) => ({ type: "sync", text, syncMode: k === 4 ? "top" : "pair" }))],
+];
+function practiceQuizDoc() {
+  const stamp = Date.now().toString(36);
+  const sessions = [], questions = [];
+  PRACTICE_QUIZ.forEach(([name, qs], k) => {
+    const sx = { ...newSession(k), id: `p${stamp}${k}`, name };
+    sessions.push(sx);
+    for (const q of qs) questions.push({ ...newQuestion(q.type), ...q, session: sx.id });
+  });
+  return { title: "練習用クイズ（全方式 各5問）", answerers: null, sessions, questions, noLog: true, order: Date.now() };
+}
+
 function quizManager({ withTitle = true } = {}) {
   let editing = null;
   let draft = null;
@@ -6125,6 +6184,12 @@ function quizManager({ withTitle = true } = {}) {
   const editor = h("div");
   const el = h("div", null, withTitle ? largeTitle("クイズ") : null, list, editor);
 
+  async function createPracticeQuiz() {
+    if (!confirm("練習用のクイズ（8つの方式を5問ずつ・全40問）を作りますか？\nテスト用なので「履歴を残さない」がオンになっています。\n投票当ての5問は、もとにするアンケートを編集画面で選んでください。")) return;
+    const ref = doc(C("quizzes"));
+    await setDoc(ref, practiceQuizDoc());
+    toast("練習用のクイズを作りました");
+  }
   async function createQuiz() {
     const ref = doc(C("quizzes"));
     await setDoc(ref, { title: "新しいクイズ", answerers: null, questions: [newQuestion()], order: Date.now() });
@@ -6138,14 +6203,14 @@ function quizManager({ withTitle = true } = {}) {
   function tryLoad() {
     const qz = S.quizzes.get(editing);
     if (!qz || draft) return;
-    draft = JSON.parse(JSON.stringify({ title: qz.title, answerers: qz.answerers ?? null, questions: qz.questions ?? [], sessions: quizSessions(qz), sabo: saboCfg(qz), bet: betCfg(qz), auto: quizAutoCfg(qz), watch: !!qz.watch }));
+    draft = JSON.parse(JSON.stringify({ title: qz.title, answerers: qz.answerers ?? null, questions: qz.questions ?? [], sessions: quizSessions(qz), sabo: saboCfg(qz), bet: betCfg(qz), auto: quizAutoCfg(qz), watch: !!qz.watch, noLog: !!qz.noLog }));
     // 区切りが無い問題は最初の区切りへ
     draft.questions.forEach((q) => { if (!draft.sessions.some((x) => x.id === q.session)) q.session = draft.sessions[0].id; });
     paintEditor();
   }
   const touch = () => { dirty = true; editor.classList.add("dirty"); };
   async function save() {
-    await updateDoc(D("quizzes", editing), { title: draft.title.trim() || "クイズ", answerers: draft.answerers, questions: draft.questions, sessions: draft.sessions, sabo: draft.sabo, bet: draft.bet, auto: draft.auto, watch: !!draft.watch });
+    await updateDoc(D("quizzes", editing), { title: draft.title.trim() || "クイズ", answerers: draft.answerers, questions: draft.questions, sessions: draft.sessions, sabo: draft.sabo, bet: draft.bet, auto: draft.auto, watch: !!draft.watch, noLog: !!draft.noLog });
     dirty = false; editor.classList.remove("dirty");
     toast("保存しました");
   }
@@ -6162,13 +6227,14 @@ function quizManager({ withTitle = true } = {}) {
       quizzes.length ? quizzes.map((qz) => h("article", { class: "card quiz-card", "data-quiz": qz.id },
         h("div", { class: "quiz-card-title" }, icon("quiz"), qz.title),
         h("div", { class: "cell-sub" }, [`${qz.questions?.length ?? 0}問`, quizSessions(qz).length > 1 ? `${quizSessions(qz).length}区切り` : null, `解答者：${quizWhoText(qz)}`,
-          qz.sabo?.on ? "妨害あり" : null, qz.bet?.on ? "賭けあり" : null, qz.auto?.on ? "自動進行" : null].filter(Boolean).join(" ・ ")),
+          qz.noLog ? "履歴を残さない" : null, qz.sabo?.on ? "妨害あり" : null, qz.bet?.on ? "賭けあり" : null, qz.auto?.on ? "自動進行" : null].filter(Boolean).join(" ・ ")),
         h("div", { class: "quiz-card-actions" },
           h("button", { class: "text-btn", onclick: () => openEditor(qz.id) }, "編集"),
           h("button", { class: "text-btn destructive", onclick: () => { if (confirm(`「${qz.title}」を削除しますか？`)) fire(deleteDoc(D("quizzes", qz.id)), "削除しました"); } }, "削除"),
           h("button", { class: "btn-small", onclick: () => quizStart(qz.id, "operator") }, icon("play"), "開始（操作用）")),
       )) : emptyState("quiz", "クイズはまだありません", "「新しいクイズ」から作れます。"),
       h("button", { class: "btn-filled", onclick: () => guard(null, createQuiz) }, icon("plus"), "新しいクイズ"),
+      h("button", { class: "btn-small ghost practice-quiz", onclick: () => guard(null, createPracticeQuiz) }, icon("plus"), "練習用のクイズを作る（全方式 各5問）"),
     );
   }
 
@@ -6495,6 +6561,8 @@ function quizManager({ withTitle = true } = {}) {
           ] : []),
         ], au.on ? "「第1問を出題」だけ司会が押します（参加者がそろうのを待つため）。そのあとは、時間（または全員の回答）で締め切る → 正解を発表 → 次の問題 → 最後に結果発表 まで自動で進みます。早押しは、送られた答えが正解（「／」で区切った別解も）と同じ文字なら正解、違えば不正解に自動でします。操作用の画面のボタンで、いつでも手で進めたり判定を直したりできます。進めている間は、管理者の操作用か表示用の画面のどれか1つを開いたままにしてください。"
           : "オフのときは、これまでどおり司会が操作用の画面のボタンで進めます。"),
+        group("テスト用", [field("履歴を残さない（ためしに動かすとき）", sw(!!d.noLog, (v) => { d.noLog = v; }))],
+          "オンにすると、結果発表や途中で終えたときに「履歴」へ記録を残しません。動画編集の時刻表にも出ません。ポイントへの加算・賭けの払い戻しは、この設定とは別に動きます（テストでは加算しないでください）。"),
         group("観戦", [field("解答者以外にも問題と進み具合を見せる", sw(!!d.watch, (v) => { d.watch = v; }))],
           "オンにすると、解答者に選ばれていない参加者（観戦の人）のスマホにも、問題文・選択肢・残り時間・回答した人数・早押しの解答権と入力の進み具合・正解を出します。オフのときは、これまでどおり「前の画面を見てください」とだけ出ます。答えや正解は、発表するまで観戦の人にも出ません。"),
         group("妨害システム", [
@@ -12496,7 +12564,7 @@ function gameForceEnd(g) {
   return g.kind === "ng" ? ngEnd(g) : numJudgeEnd(g, true);
 }
 async function deleteGame(g) {
-  if (!gLive(g) && !S.playLogs.has(`game_${g.id}`)) await setDoc(D("playLogs", `game_${g.id}`), gameArchive(g));
+  if (!g.opts?.noLog && !gLive(g) && !S.playLogs.has(`game_${g.id}`)) await setDoc(D("playLogs", `game_${g.id}`), gameArchive(g));
   const b = writeBatch(db);
   b.delete(D("games", g.id));
   for (const [id, x] of S.gameSecrets) if (x.gameId === g.id) b.delete(D("gameSecrets", id));
@@ -17963,7 +18031,7 @@ const GARCH = new Set();
 function gameAutoArchive() {
   if (!S.isAdmin || !S.meta.playLogs || !S.meta.games) return;
   for (const g of S.games.values()) {
-    if (g.demo || gLive(g) || GARCH.has(g.id) || S.playLogs.has(`game_${g.id}`)) continue;
+    if (g.demo || g.opts?.noLog || gLive(g) || GARCH.has(g.id) || S.playLogs.has(`game_${g.id}`)) continue;
     if (g.kind !== "bj" && g.kind !== "rl" && (g.players ?? []).some((u) => !gSecret(g, u))) continue;
     GARCH.add(g.id);
     setDoc(D("playLogs", `game_${g.id}`), gameArchive(g)).catch((e) => { console.warn("archive", e); GARCH.delete(g.id); });
@@ -17975,12 +18043,13 @@ function gameAutoArchive() {
   let n = 0;
   for (const g of S.games.values()) {
     if (n >= 3) break;
-    if (g.demo || gLive(g) || GDEL.has(g.id) || GA.open === g.id || !S.playLogs.has(`game_${g.id}`) || nowS() - gEndAt(g) < GAME_KEEP_MS) continue;
+    // 「履歴を残さない」ゲームは記録を作らないので、終わってから10分で片付ける
+    if (g.demo || gLive(g) || GDEL.has(g.id) || GA.open === g.id || (g.opts?.noLog ? nowS() - gEndAt(g) < NOLOG_KEEP_MS : !S.playLogs.has(`game_${g.id}`) || nowS() - gEndAt(g) < GAME_KEEP_MS)) continue;
     GDEL.add(g.id); n++;
     deleteGame(g).catch((e) => { console.warn("cleanup", e); GDEL.delete(g.id); });
   }
 }
-const GAME_KEEP_MS = 24 * 3600000, GDEL = new Set();
+const GAME_KEEP_MS = 24 * 3600000, NOLOG_KEEP_MS = 10 * 60000, GDEL = new Set();
 // 終わった時刻の目安（最後の記録の時刻。記録がなければ始めた時刻）
 const gEndAt = (g) => Math.max(gStart(g), ...(g.log ?? []).map((x) => Number(x?.t) || 0));
 setInterval(gameAutoArchive, 3000);
@@ -18033,6 +18102,22 @@ const plText = (P) => [`${plKindLabel(P)}「${P.title}」 ${plWhen(P.startedAt)}
 
 // ---- 履歴の画面（管理者の「クイズ・ゲーム」の中）
 const GH = { open: null };
+// 履歴をすべて消す：記録（playLogs）と、終わったゲームのデータ（役職・手札・操作も）。進行中・デモのゲームは消さない
+async function wipeAllHistory() {
+  const ended = [...S.games.values()].filter((g) => !g.demo && !gLive(g));
+  const refs = [...[...S.playLogs.keys()].map((id) => D("playLogs", id)), ...ended.map((g) => D("games", g.id))];
+  const counts = { logs: S.playLogs.size, games: ended.length };
+  const gids = new Set(ended.map((g) => g.id));
+  for (const [id, x] of S.gameSecrets) if (gids.has(x.gameId)) refs.push(D("gameSecrets", id));
+  for (const [id, x] of S.gameActs) if (gids.has(x.gameId)) refs.push(D("gameActs", id));
+  for (const g of ended) GARCH.add(g.id); // 消している途中に自動の記録が作り直さないように
+  for (let i = 0; i < refs.length; i += 400) {
+    const b = writeBatch(db);
+    refs.slice(i, i + 400).forEach((r) => b.delete(r));
+    await b.commit();
+  }
+  return counts;
+}
 function historyAdmin() {
   const el = h("div", { class: "history-admin" });
   function detail(P) {
@@ -18080,11 +18165,20 @@ function historyAdmin() {
       if (GH.open && !P) GH.open = null;
       if (P) return setKids(el, detail(P));
       const logs = sortedPlayLogs();
+      const endedN = [...S.games.values()].filter((g) => !g.demo && !gLive(g)).length;
+      const wipe = h("button", { class: "text-btn destructive wipe-history" }, "履歴をすべて削除");
+      wipe.addEventListener("click", () => {
+        if (!confirm(`履歴をすべて削除しますか？\n・クイズ・ゲームの記録 ${logs.length}件\n・終わったゲームのデータ ${endedN}件（役職・手札・操作も）\n進行中のゲームとクイズの問題は消えません。元に戻せません。`)) return;
+        if (!confirm("本当に削除しますか？（動画編集の時刻表からも消えます）")) return;
+        guard(wipe, async () => { const r = await wipeAllHistory(); GH.open = null; toast(`削除しました（記録 ${r.logs}件・ゲーム ${r.games}件）`); });
+      });
       setKids(el,
         h("p", { class: "game-desc" }, "終わったクイズとゲームの記録です。だれが何を答えたか、どう進んだかを時刻つきで確認できます。「進行を再生する」を押すと、動画の撮影に使える全画面の再生画面が開きます。"),
         logs.length ? group(`記録（${logs.length}件）`, logs.map((x) => h("button", { class: "cell cell-button game-row", onclick: () => { GH.open = x.id; scheduleRender(); } },
           h("div", { class: "cell-main" }, h("div", null, h("span", { class: "hl-kind" }, plKindLabel(x)), x.title), h("div", { class: "cell-sub" }, `${plWhen(x.endedAt)}　${plSummary(x)}`)), icon("chevron"))))
-          : h("p", { class: "empty-note" }, "まだ記録はありません。クイズの結果発表や、ゲームの終了のときに自動で残ります。"));
+          : h("p", { class: "empty-note" }, "まだ記録はありません。クイズの結果発表や、ゲームの終了のときに自動で残ります。"),
+        logs.length || endedN ? h("div", { class: "gp-actions" }, wipe) : null,
+        h("p", { class: "cell-sub" }, "ためしに動かすときは、クイズの編集画面やゲームの開始画面の「テスト用」で「履歴を残さない」をオンにすると、記録が残りません。"));
     },
   };
 }
@@ -18776,6 +18870,7 @@ function gamesAdmin() {
   const paintLog = (k) => { if (logKind === k) return; logKind = k; setKids(logBox, logPubEditor(k, () => logSet[k], (v) => { logSet[k] = v; })); };
   // v95 観戦：遊ぶ人に選ばれていない参加者も、進み具合（秘密を出さない表示用の画面）を見られる
   const watchT = toggle(false);
+  const noLogT = toggle(false);
   const err = h("p", { class: "game-err" });
   const start = h("button", { class: "btn-filled" }, icon("play"), "配って始める");
   const demoBtn = h("button", { class: "btn-small game-demo-btn" }, icon("play"), "デモプレイ（自分＋CPU）");
@@ -18788,6 +18883,7 @@ function gamesAdmin() {
     wolfOpts, wordOpts, ngOpts, numOpts, bjOpts, dfgOpts, rlOpts, ptOpts,
     group("参加者へのログ（これまでの出来事）", [logBox], "ログ（LOG）は「〜さんが処刑されました」など、これまでに起きたことの記録です。はじめは管理者だけに表示され、「全員に表示」にすると選んだ項目だけが参加者のスマホの「ログを見る」から見られます。いまの場面・やること・残り時間は、この設定に関係なく全員のスマホに出ます。"),
     group("観戦", [field("遊ばない人も観戦できる", watchT)], WATCH_NOTE),
+    group("テスト用", [field("履歴を残さない（ためしに動かすとき）", noLogT)], "オンにすると、終わっても「履歴」に記録を残さず、ゲームのデータも終わってから10分で片付けます。動画編集の時刻表にも出ません。ポイントの反映は、この設定とは別に動きます（テストでは「使うポイント」を「使わない」にしてください）。"),
     err, start,
     h("div", { class: "game-demo" }, demoBtn, h("p", { class: "cell-sub" }, "いま選んでいるゲームを、自分と CPU だけでためせます。この端末の中だけで動き、参加者の画面・記録・ポイントには出ません。")));
   const list = h("div");
@@ -18925,6 +19021,7 @@ function gamesAdmin() {
     if (plan.pt) o.pt = plan.pt;
     o.logPub = logSet[k] ?? { on: false, cats: logCatKeys(k) };
     o.watch = watchT.checked;
+    if (noLogT.checked) o.noLog = true;
     return o;
   };
   // デモプレイ：自分＋CPU で、この端末の中だけで遊ぶ（記録・ポイントには残らない）
@@ -20000,7 +20097,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v115"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v116"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;
