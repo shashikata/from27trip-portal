@@ -7346,7 +7346,8 @@ function quizAnswer(data) {
   // merge：管理者が付けた○×（judge）を消さずに上書きする（消すとルールで拒否され「送り直す」が失敗する）
   // 前回（別の回）の同じ問題の解答が残っていたら、その中身（時間切れ・早押しの答えなど）は空にしてから書く
   const id = `${L.quizId}_${L.index}_${uid}`, old = S.quizAnswersRaw?.get(id);
-  const stale = old && !S.quizAnswers.has(id) ? { text: null, choice: null, order: null, num: null, buzz: null, timeout: null, kanaIn: null, textMs: null } : {};
+  // judgeText: false … 前回の○×（v117 以前の時刻の記録がないものも）を今回の答えに効かせない目印。管理者が○×を付け直すと上書きされる
+  const stale = old && !S.quizAnswers.has(id) ? { text: null, choice: null, order: null, num: null, buzz: null, timeout: null, kanaIn: null, textMs: null, judgeText: false } : {};
   setDoc(D("quizAnswers", id), {
     ...stale, uid, quizId: L.quizId, index: L.index, reactionMs, at: serverTimestamp(), ...data,
   }, { merge: true }).catch((e) => {
