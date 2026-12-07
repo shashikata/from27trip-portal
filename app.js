@@ -2520,7 +2520,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v116"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v117"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -5485,15 +5485,15 @@ function listenLiveQuiz() {
     S.live = s?.exists() ? s.data({ serverTimestamps: "estimate" }) : null;
     const L = S.live;
     // 出題（解答受付の開始）を受け取った瞬間を記録する（反応時間の起点。全体の再描画を待たずにここで測る）
-    const qKey = L?.phase === "question" ? `${L.seq}:q` : null;
+    const qKey = L?.phase === "question" ? `${L.seq}:q:${L.readGo}` : null;
     if (qKey && qKey !== QZ.seenSeq) {
       QZ.seenSeq = qKey;
       QZ.t0 = performance.now();
       QZ.hidden = false;
     }
     // 問題読みの開始
-    if (L?.read && (L.phase === "reading" || L.phase === "question") && QZ.readKey !== L.seq) {
-      QZ.readKey = L.seq;
+    if (L?.read && (L.phase === "reading" || L.phase === "question") && QZ.readKey !== `${L.seq}:${L.readGo}`) {
+      QZ.readKey = `${L.seq}:${L.readGo}`;
       QZ.readT0 = performance.now();
       QZ.readFrozen = null;
     }
@@ -5528,7 +5528,8 @@ function syncQuizAnswers() {
   listen("quizBets", query(C("quizBets"), where("quizId", "==", key)), (s) => { if (s) S.quizBets = toMap(s); paintQuizLive(); });
 }
 
-const normAnswer = (t) => String(t ?? "").normalize("NFKC").toLowerCase().replace(/[\s　]+/g, "");
+// v117 ひらがな・カタカナの違いは無視する（「もくせい」で登録して「モクセイ」と書いても正解）
+const normAnswer = (t) => toHira(String(t ?? "").normalize("NFKC").toLowerCase());
 const acceptedAnswers = (q) => String(q.answer ?? "").split(/[/／,、]/).map(normAnswer).filter(Boolean);
 
 // 投票の結果（管理者の端末で、アンケートの回答から数える）。同票は選択肢の順で並べる
@@ -5759,11 +5760,15 @@ const wantsRead = (qz, i) => {
   return QZ.readPlan.has(k) ? QZ.readPlan.get(k) : defaultRead(qz.questions[i]);
 };
 const qText = (L) => L?.q?.text || "（問題文なし）";
+// v117 問題読みは、司会が「読み上げ開始」を押すまで1文字も出さない（readGo === false の間）。古い進行（readGo なし）はそのまま読む
+const readWait = (L) => !!L?.read && L.readGo === false && !L.fullText && (L.phase === "reading" || (L.phase === "question" && L.q?.type === "buzz"));
+const quizStartReading = () => fire(updateDoc(liveRef(), { readGo: true, openedAt: serverTimestamp() }));
 
 // 今、何文字目まで出すか。早押しは誰かが押した時点で止める。締切・発表・「全文を表示」で全文
 function readProgress(L) {
   const len = qText(L).length;
   if (!L?.read || L.fullText || !(L.phase === "reading" || (L.phase === "question" && L.q?.type === "buzz"))) return len;
+  if (readWait(L)) return 0;
   if (typeof L.readStop === "number") return Math.min(L.readStop, len); // 操作用の画面が決めた止める位置（全員そろえる）
   if (QZ.readFrozen != null) return QZ.readFrozen;
   const n = Math.min(len, Math.floor(((performance.now() - QZ.readT0) / 1000) * (L.q.speed || READ_SPEED)));
@@ -5788,9 +5793,11 @@ function readTextEl(L, cls) {
   return el;
 }
 function paintRead(el, L) {
-  const text = qText(L);
+  const wait = readWait(L);
+  const text = wait && !el.classList.contains("op-readprog") ? "" : qText(L);
   const n = readProgress(L);
   const on = text.slice(0, n), rest = text.slice(n);
+  el.classList.toggle("read-wait", wait);
   if (el.firstChild.textContent !== on) el.firstChild.textContent = on;
   if (el.lastChild.textContent !== rest) el.lastChild.textContent = rest;
   const stopped = QZ.readFrozen != null || typeof L.readStop === "number";
@@ -5862,6 +5869,8 @@ function quizOpenQuestion(qz, i, read = wantsRead(qz, i)) {
   if (!q) return;
   QZ.autoClosedSeq = null;
   // 4択・記述の問題読みは、読み終わってから「解答開始」で受け付ける。早押しは読み上げ中も押せる
+  // v117 みんはや式（1文字ずつ選ぶ早押し）は、いつも問題文を1文字ずつ読む
+  read = !!read || isKanaQ(q);
   const reading = read && q.type !== "buzz";
   const base = liveBase(qz);
   const b = writeBatch(db);
@@ -5874,7 +5883,7 @@ function quizOpenQuestion(qz, i, read = wantsRead(qz, i)) {
     ...base, run: S.live?.run ?? null,
     index: i, phase: reading ? "reading" : "question", seq: Date.now(), openedAt: serverTimestamp(), q: publicQuestion(q), answer: null, scores: null,
     marks: [...(S.live?.marks ?? []).slice(-400), { i, k: "open", t: nowS() }], // 出題・発表の時刻（履歴の再生に使う。始めるたびに空に戻る）
-    read: !!read, fullText: false, turn: null, readStop: null, effects, saboWin: null, betWin: null, slide: null,
+    read: !!read, readGo: !read, fullText: false, turn: null, readStop: null, effects, saboWin: null, betWin: null, slide: null,
   });
   fire(b.commit());
 }
@@ -5996,6 +6005,7 @@ function quizPrimaryAction() {
   const qz = L && S.quizzes.get(L.quizId);
   if (!L || !qz) return;
   if (L.phase === "lobby") return quizOpenQuestion(qz, 0);
+  if (readWait(L)) return quizStartReading();
   if (L.phase === "reading") return quizStartAnswering();
   if (L.phase === "question" && buzzWinner(L, qz)) return quizReveal({ showAns: "all", shown: "all", answerShown: true });
   if (L.phase === "question") return quizSetPhase("closed");
@@ -6015,6 +6025,7 @@ const buzzWinner = (L, qz) => {
   return q?.type === "buzz" ? buzzOrder(L.index).find((a) => judged(q, a) === true) ?? null : null;
 };
 function primaryLabel(L, qz, last) {
+  if (readWait(L)) return "読み上げ開始";
   if (L.phase === "reveal" && !allRevealed(L, qz)) return "残りを全部発表";
   if (L.phase === "results" && quizEndArmed()) return "もう一度押して終了";
   if (L.phase === "reading") return "解答開始";
@@ -6669,11 +6680,14 @@ function quizAutoTick(L, qz) {
   if (!au.on || !S.isAdmin || !CLOCK.ready || !L || L.phase === "lobby" || L.phase === "results" || L.phase === "off") return;
   const q = qz.questions[L.index];
   const tag = L.phase === "reveal" ? (allRevealed(L, qz) ? "all" : "part") : "";
-  const key = `${L.seq}:${L.phase}:${tag}`, now = Date.now();
+  const key = `${L.seq}:${L.phase}:${tag}:${L.readGo}`, now = Date.now();
   if (QA.key !== key) { QA.key = key; QA.at = now; QA.winAt = 0; }
   const since = (now - QA.at) / 1000;
   let act = null;
-  if (L.phase === "reading") {
+  if (readWait(L)) {
+    // 自動進行のときは、出題から2秒で読み上げを始める
+    if (since >= 2) act = quizStartReading;
+  } else if (L.phase === "reading") {
     // 読み終わって1.5秒たったら解答開始
     if (since >= qText(L).length / (L.q?.speed || READ_SPEED) + 1.5) act = quizStartAnswering;
   } else if (L.phase === "question") {
@@ -6992,7 +7006,7 @@ function paintDisplay(P, L, qz, rem) {
   } else {
     let detail = null;
     if (L.phase === "reading") {
-      detail = h("div", { class: "pr-hint" }, "問題を読んでいます…");
+      detail = h("div", { class: "pr-hint" }, readWait(L) ? "まもなく問題を読み上げます" : "問題を読んでいます…");
     } else if (q.type === "choice") {
       const counts = [0, 1, 2, 3].map((k) => answers.filter((a) => a.choice === k).length);
       detail = h("div", { class: "pr-choices" }, (q.choices ?? []).map((c, k) => h("div", {
@@ -7196,7 +7210,8 @@ function paintOperator(P, L, qz, rem) {
           h("div", { class: "card op-q" },
             h("div", { class: "op-qtext" }, q.text || "（問題文なし）"),
             quizImgEl(q.image, "op-qimg"),
-            reading ? h("div", { class: "op-readline" }, "画面の表示：", readTextEl(L, "op-readprog"),
+            reading ? h("div", { class: "op-readline" }, readWait(L) ? "画面の表示：（読み上げ前・まだ1文字も出ていません）" : "画面の表示：", readTextEl(L, "op-readprog"),
+              readWait(L) ? h("button", { class: "btn-small op-readgo", onclick: quizStartReading }, icon("play"), "読み上げ開始") : null,
               h("button", { class: "btn-small ghost", onclick: () => quizSetPhase(L.phase, { fullText: true }) }, "全文を表示")) : null,
             q.type === "choice" ? h("div", { class: "op-choices" }, (q.choices ?? []).map((c, k) =>
               h("div", { class: `op-choice${q.answer === k ? " correct" : ""}`, style: `--c:${CHOICE_COLORS[k]}` }, `${CHOICE_MARKS[k]} ${c}`))) : null,
@@ -7215,7 +7230,8 @@ function paintOperator(P, L, qz, rem) {
             ].join(" ・ ")),
             !L.read && L.phase === "question" && !answers.length
               ? h("button", { class: "btn-small ghost", onclick: () => quizOpenQuestion(qz, L.index, true) }, "問題読みを入れて出し直す") : null),
-          L.phase === "reading" ? h("p", { class: "op-note" }, "問題を読み上げてください。読み終わったら「解答開始」で解答を受け付けます（選択肢もそこで表示されます）。") : null,
+          readWait(L) ? h("p", { class: "op-note" }, "「読み上げ開始」を押すまで、参加者と表示用の画面には問題文が1文字も出ません。押すと1文字ずつ表示されます" + (isBuzz ? "（早押しボタンも、押してから使えるようになります）。" : "。読み終わったら「解答開始」で解答を受け付けます。"))
+            : L.phase === "reading" ? h("p", { class: "op-note" }, "問題を読み上げてください。読み終わったら「解答開始」で解答を受け付けます（選択肢もそこで表示されます）。") : null,
           nextCard,
           h("p", { class: "op-note" }, "ここで付けた○×は、発表するまで表示用の画面や参加者には出ません（早押しの×は、すぐ「誤答」として出ます）。締切のあと、下のボタンで「回答」「正解」「○×」を好きな順に出せます。名前の横の「回答」「○×」で1人ずつ出すこともできます。"),
       ),
@@ -7420,7 +7436,7 @@ function updateBuzzPanel() {
   const pressed = ui.pressed || !!mine?.buzz;
   const rem = remainingSec(L, true);
   const late = lateLeft();
-  const open = L.phase === "question" && rem !== 0 && myEffect() !== "seal" && late === 0;
+  const open = L.phase === "question" && !readWait(L) && rem !== 0 && myEffect() !== "seal" && late === 0;
   const order = buzzOrder(L.index);
   const rank = order.findIndex((a) => a.uid === uid) + 1;
   const myTurn = L.phase === "question" && L.turn?.uid === uid;
@@ -7443,7 +7459,7 @@ function updateBuzzPanel() {
   const timedOut = mine?.timeout || (myTurn && left === 0 && !sent);
   let msg = "";
   if (L.phase !== "question") msg = "";
-  else if (!pressed) msg = late > 0 ? `出遅れ中：あと ${Math.ceil(late)} 秒` : open ? "" : "締め切りました";
+  else if (!pressed) msg = late > 0 ? `出遅れ中：あと ${Math.ceil(late)} 秒` : open ? "" : readWait(L) ? "問題の読み上げが始まると押せます" : "締め切りました";
   else if (verdict === false && !L.answerShown && L.phase === "question") msg = timedOut && !mine?.text ? "時間切れ（誤答）" : `「${mine?.text ?? ""}」は誤答でした`;
   else if (sent) msg = `「${mine?.text ?? ui.input.value.trim()}」で解答しました。判定を待っています…`;
   else if (timedOut) msg = "時間切れ（誤答）";
@@ -7855,7 +7871,7 @@ function paintMemberQuiz(full = true) {
     const blind = fx === "blind";
     let input;
     if (readingNow) {
-      input = h("div", { class: "ql-reading" }, h("span", { class: "live-dot" }), "問題を読んでいます。まもなく解答開始です");
+      input = h("div", { class: "ql-reading" }, h("span", { class: "live-dot" }), readWait(L) ? "まもなく問題を読み上げます" : "問題を読んでいます。まもなく解答開始です");
     } else if (fx === "seal" && L.phase === "question") {
       input = h("div", { class: "ql-sealed" }, h("div", { class: "mk2 big" }, "封"), "封印されています。この問題は解答できません");
     } else if (q.type === "choice") {
@@ -18101,7 +18117,24 @@ function plTimeline(P) {
 const plText = (P) => [`${plKindLabel(P)}「${P.title}」 ${plWhen(P.startedAt)}`, ...plTimeline(P).map((r) => `${plClock(r.t)} ${r.text}${r.sub ? `\n${r.sub.split("\n").map((x) => `　　${x}`).join("\n")}` : ""}`)].join("\n");
 
 // ---- 履歴の画面（管理者の「クイズ・ゲーム」の中）
-const GH = { open: null };
+const GH = { open: null, sel: null }; // sel：選んで消すときに選んだ記録の id（null＝選ぶモードではない）
+// 記録をまとめて消す。ゲームの記録は、まだ残っている終わったゲームのデータ（役職・手札・操作）も一緒に消す
+// （ゲームのデータが残っていると、管理者の端末が自動で記録を作り直してしまうため）。進行中のゲームは消さない
+async function deletePlayLogs(ids) {
+  const refs = [], gids = new Set();
+  for (const id of ids) {
+    refs.push(D("playLogs", id));
+    const g = id.startsWith("game_") ? S.games.get(id.slice(5)) : null;
+    if (g && !g.demo && !gLive(g)) { gids.add(g.id); refs.push(D("games", g.id)); GARCH.add(g.id); }
+  }
+  for (const [id, x] of S.gameSecrets) if (gids.has(x.gameId)) refs.push(D("gameSecrets", id));
+  for (const [id, x] of S.gameActs) if (gids.has(x.gameId)) refs.push(D("gameActs", id));
+  for (let i = 0; i < refs.length; i += 400) {
+    const b = writeBatch(db);
+    refs.slice(i, i + 400).forEach((r) => b.delete(r));
+    await b.commit();
+  }
+}
 // 履歴をすべて消す：記録（playLogs）と、終わったゲームのデータ（役職・手札・操作も）。進行中・デモのゲームは消さない
 async function wipeAllHistory() {
   const ended = [...S.games.values()].filter((g) => !g.demo && !gLive(g));
@@ -18124,7 +18157,7 @@ function historyAdmin() {
     const copy = h("button", { class: "btn-small" }, icon("copy"), "文字でコピー");
     copy.addEventListener("click", () => navigator.clipboard?.writeText(plText(P)).then(() => toast("コピーしました"), () => toast("コピーできませんでした", true)));
     const del = h("button", { class: "text-btn destructive" }, "この記録を削除");
-    del.addEventListener("click", () => { if (confirm(`「${P.title}」の記録を削除しますか？（元に戻せません）`)) guard(del, async () => { await deleteDoc(D("playLogs", P.id)); GH.open = null; toast("削除しました"); }); });
+    del.addEventListener("click", () => { if (confirm(`「${P.title}」の記録を削除しますか？（元に戻せません）`)) guard(del, async () => { await deletePlayLogs([P.id]); GH.open = null; scheduleRender(); toast("削除しました"); }); });
     let summary;
     if (P.kind === "quiz") {
       summary = [
@@ -18170,12 +18203,31 @@ function historyAdmin() {
       wipe.addEventListener("click", () => {
         if (!confirm(`履歴をすべて削除しますか？\n・クイズ・ゲームの記録 ${logs.length}件\n・終わったゲームのデータ ${endedN}件（役職・手札・操作も）\n進行中のゲームとクイズの問題は消えません。元に戻せません。`)) return;
         if (!confirm("本当に削除しますか？（動画編集の時刻表からも消えます）")) return;
-        guard(wipe, async () => { const r = await wipeAllHistory(); GH.open = null; toast(`削除しました（記録 ${r.logs}件・ゲーム ${r.games}件）`); });
+        guard(wipe, async () => { const r = await wipeAllHistory(); GH.open = null; GH.sel = null; scheduleRender(); toast(`削除しました（記録 ${r.logs}件・ゲーム ${r.games}件）`); });
       });
+      // 選んで消す
+      const sel = GH.sel;
+      if (sel) for (const id of [...sel]) if (!S.playLogs.has(id)) sel.delete(id);
+      const selBar = !logs.length ? null : !sel
+        ? h("div", { class: "gp-actions hist-sel-bar" }, h("button", { class: "btn-small hist-sel-start", onclick: () => { GH.sel = new Set(); scheduleRender(); } }, icon("check"), "選んで削除"))
+        : h("div", { class: "gp-actions hist-sel-bar" },
+          h("button", { class: "btn-small hist-sel-all", onclick: () => { GH.sel = sel.size === logs.length ? new Set() : new Set(logs.map((x) => x.id)); scheduleRender(); } }, sel.size === logs.length ? "選択をすべて外す" : "すべて選ぶ"),
+          (() => { const b = h("button", { class: "btn-small destructive hist-sel-del", disabled: !sel.size }, `選んだ${sel.size}件を削除`);
+            b.addEventListener("click", () => { if (!sel.size || !confirm(`選んだ${sel.size}件の記録を削除しますか？\nゲームの記録は、残っているゲームのデータ（役職・手札・操作）も一緒に消えます。元に戻せません。`)) return;
+              guard(b, async () => { const n = sel.size; await deletePlayLogs([...sel]); GH.sel = null; scheduleRender(); toast(`${n}件の記録を削除しました`); }); });
+            return b; })(),
+          h("button", { class: "text-btn hist-sel-cancel", onclick: () => { GH.sel = null; scheduleRender(); } }, "やめる"));
+      const row = (x) => {
+        const main = h("div", { class: "cell-main" }, h("div", null, h("span", { class: "hl-kind" }, plKindLabel(x)), x.title), h("div", { class: "cell-sub" }, `${plWhen(x.endedAt)}　${plSummary(x)}`));
+        if (!sel) return h("button", { class: "cell cell-button game-row", onclick: () => { GH.open = x.id; scheduleRender(); } }, main, icon("chevron"));
+        const cb = h("input", { type: "checkbox", checked: sel.has(x.id), "aria-label": `${x.title}を選ぶ` });
+        cb.addEventListener("change", () => { if (cb.checked) sel.add(x.id); else sel.delete(x.id); scheduleRender(); });
+        return h("label", { class: "cell game-row hist-sel-row" }, cb, main);
+      };
       setKids(el,
         h("p", { class: "game-desc" }, "終わったクイズとゲームの記録です。だれが何を答えたか、どう進んだかを時刻つきで確認できます。「進行を再生する」を押すと、動画の撮影に使える全画面の再生画面が開きます。"),
-        logs.length ? group(`記録（${logs.length}件）`, logs.map((x) => h("button", { class: "cell cell-button game-row", onclick: () => { GH.open = x.id; scheduleRender(); } },
-          h("div", { class: "cell-main" }, h("div", null, h("span", { class: "hl-kind" }, plKindLabel(x)), x.title), h("div", { class: "cell-sub" }, `${plWhen(x.endedAt)}　${plSummary(x)}`)), icon("chevron"))))
+        selBar,
+        logs.length ? group(sel ? `記録（${logs.length}件中 ${sel.size}件を選択）` : `記録（${logs.length}件）`, logs.map(row))
           : h("p", { class: "empty-note" }, "まだ記録はありません。クイズの結果発表や、ゲームの終了のときに自動で残ります。"),
         logs.length || endedN ? h("div", { class: "gp-actions" }, wipe) : null,
         h("p", { class: "cell-sub" }, "ためしに動かすときは、クイズの編集画面やゲームの開始画面の「テスト用」で「履歴を残さない」をオンにすると、記録が残りません。"));
@@ -20097,7 +20149,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v116"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v117"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;

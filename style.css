@@ -5040,3 +5040,10 @@ body:has(> .lobby-fab.up) .shell.single .page { padding-bottom: calc(290px + env
   .vk-ctabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .vk-ctabs .vk-tab { min-height: 36px; }
 }
+/* v117 履歴：選んで削除 */
+.hist-sel-row { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+.hist-sel-row input[type=checkbox] { width: 22px; height: 22px; flex: none; margin: 0; }
+.hist-sel-bar .hist-sel-del { color: var(--red, #ff453a); }
+.hist-sel-bar .hist-sel-del:disabled { opacity: .4; }
+/* v117 問題読み：まだ読んでいない文字は選択・コピーできないように */
+[data-read] .rd-rest { user-select: none; -webkit-user-select: none; }
