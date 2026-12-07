@@ -525,6 +525,16 @@ await test("クイズ・ゲームの記録（playLogs）は管理者だけが読
   await assertFails(setDoc(doc(alice(), "playLogs/quiz_1"), { kind: "quiz", uid: "alice", at: serverTimestamp() }));
   await assertFails(deleteDoc(doc(bob(), "playLogs/game_g1")));
 });
+await test("動画編集（videoKit）は管理者だけが読み書きできる（ルールの変更なし）", async () => {
+  await assertSucceeds(setDoc(doc(admin(), "videoKit/memo"), { text: "映さないでほしい人：Alice", by: "admin", byName: "管理者1", at: serverTimestamp() }));
+  await assertSucceeds(setDoc(doc(admin(), "profiles/P2/videoKit/s1"), { kind: "shot", text: "集合写真", who: "", done: false }));
+  await assertSucceeds(getDocs(collection(admin(), "videoKit")));
+  await assertFails(getDoc(doc(alice(), "videoKit/memo")));         // NG の人などを書くので参加者は読めない
+  await assertFails(getDocs(collection(bob(), "videoKit")));
+  await assertFails(getDocs(collection(alice(), "profiles/P2/videoKit")));
+  await assertFails(setDoc(doc(alice(), "videoKit/x1"), { kind: "shot", text: "いたずら" }));
+  await assertFails(deleteDoc(doc(bob(), "videoKit/memo")));
+});
 await env.cleanup();
 for (const r of results) console.log(r[0] === "ok" ? "✅" : "❌", r[1], r[2] ?? "");
 const ng = results.filter((r) => r[0] !== "ok").length;

@@ -286,7 +286,7 @@ if (USE_EMULATOR) window.__S = S; // テスト用
 // 頻繁に更新されるデータは、関係する所だけ描き直す（全体を描き直すと人数・件数が増えたときに重くなる）
 //   loc  : 位置（地図だけ）
 //   quiz : クイズの進行・解答（クイズの画面だけ）
-const RENDER_KIND = { msgRecent: "chat", dmRecent: "chat", chatOpen: "chat", locations: "loc", mapPins: "loc", live: "quiz", quizAnswers: "quiz", quizSabo: "quiz", quizBets: "quiz", games: "game", gameSecrets: "game", gameActs: "game", gameLobbies: "game", playLogs: "game" };
+const RENDER_KIND = { msgRecent: "chat", dmRecent: "chat", chatOpen: "chat", locations: "loc", mapPins: "loc", live: "quiz", quizAnswers: "quiz", quizSabo: "quiz", quizBets: "quiz", games: "game", gameSecrets: "game", gameActs: "game", gameLobbies: "game", playLogs: "game", videoKit: "video" };
 
 // テスト用（エミュレーターのときだけ）：届いたデータの件数（＝読み取りの回数）と、描き直しの回数・時間を数える
 const PERF = USE_EMULATOR ? (window.__perf = { reads: {}, renders: {}, renderMs: 0 }) : null;
@@ -756,6 +756,7 @@ if (USE_EMULATOR) window.__switch = (pid) => switchProfile(pid); // テスト用
 function switchProfile(pid) {
   if (!pid || pid === S.pid) return;
   closeSheet();
+  closeVideoPage();
   unlistenAll();
   if (!S.isAdmin && LOC.watchId != null) { navigator.geolocation.clearWatch(LOC.watchId); LOC.watchId = null; LOC.lastSent = null; }
   resetProfileData();
@@ -1164,6 +1165,7 @@ const ICONS = {
   play: '<path d="M8 5.5v13l10.5-6.5L8 5.5Z"/>',
   arrows: '<path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/>',
   list: '<path d="M9 6.5h11M9 12h11M9 17.5h11"/><path d="m3.5 6.5 1.2 1.2L7 5.3M3.5 12l1.2 1.2L7 10.8M3.5 17.5l1.2 1.2L7 16.3"/>',
+  film: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M7.5 5v14M16.5 5v14M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4"/>',
   chat: '<path d="M4.5 5.5h15a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H10l-4.5 3.5V16.5h-1a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z"/><path d="M8 10h8M8 13h5"/>',
 };
 
@@ -2357,7 +2359,7 @@ function memberSummary() {
 
 // ---------------------------------------------------------------- 旅行（プロファイル）の管理
 
-const PROFILE_COLLECTIONS = ["config", "members", "teamSets", "teams", "memberships", "assignments", "announcements", "pointLogs", "acks", "notes", "locations", "stats", "quizzes", "quizAnswers", "live", "quizSabo", "quizBets", "mapPins", "polls", "votes", "payments", "payReports", "pwChanged", "messages", "chatImages", "expenses", "checklists", "checks", "plans", "missions", "missionPool", "locGroups", "ptQrs", "ptClaims", "attrDefs", "memberAttrs", "files", "fileChunks", "archives", "allocs", "dms", "pushSubs", "videos", "pollRequests", "boards", "matches", "annPrivate", "games", "gameSecrets", "gameActs", "gameLobbies", "playLogs"];
+const PROFILE_COLLECTIONS = ["config", "members", "teamSets", "teams", "memberships", "assignments", "announcements", "pointLogs", "acks", "notes", "locations", "stats", "quizzes", "quizAnswers", "live", "quizSabo", "quizBets", "mapPins", "polls", "votes", "payments", "payReports", "pwChanged", "messages", "chatImages", "expenses", "checklists", "checks", "plans", "missions", "missionPool", "locGroups", "ptQrs", "ptClaims", "attrDefs", "memberAttrs", "files", "fileChunks", "archives", "allocs", "dms", "pushSubs", "videos", "pollRequests", "boards", "matches", "annPrivate", "games", "gameSecrets", "gameActs", "gameLobbies", "playLogs", "videoKit"];
 
 const sortedProfiles = () => {
   const list = [...S.profiles.values()];
@@ -2518,7 +2520,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v113"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v114"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -7013,6 +7015,43 @@ function fitPrImg(P, L) {
   if (img.complete && img.naturalWidth) requestAnimationFrame(run); else img.addEventListener("load", () => requestAnimationFrame(run), { once: true });
 }
 
+// v114 操作用：全員の順位・合計点と、これまでの問題ごとの ○×・答え（表は横にスクロール）
+function quizBoardEl(qz, L) {
+  const upto = L.phase === "results" ? qz.questions.length - 1 : L.index;
+  if (!(upto >= 0) || L.phase === "lobby") return null;
+  const scores = quizScores(qz);
+  if (!scores.length) return null;
+  const idx = [...Array(upto + 1).keys()];
+  const byQ = new Map(idx.map((i) => [i, new Map(answersOf(i).map((a) => [a.uid, a]))]));
+  let prev = null, rank = 0;
+  const rows = scores.map((r, k) => {
+    if (r.score !== prev) { rank = k + 1; prev = r.score; }
+    return h("tr", null,
+      h("td", { class: "qb-rank" }, rank),
+      h("th", { scope: "row", class: "qb-nm" }, h("span", { class: `pc-sw${pColor(r.uid) ? "" : " none"}`, style: pcVars(r.uid), "aria-hidden": "true" }, [...(r.name || "?")][0]), h("span", null, r.name)),
+      h("td", { class: "qb-total" }, r.score),
+      idx.map((i) => {
+        const q = qz.questions[i], who = qAnswerers(qz, i), cur = i === L.index && L.phase !== "results" ? " cur" : "";
+        if (who && !who.includes(r.uid)) return h("td", { class: `qb-c na${cur}`, title: "この問題の解答者ではありません" }, "—");
+        const a = byQ.get(i).get(r.uid);
+        if (!a) return h("td", { class: `qb-c none${cur}`, title: "未回答" }, "・");
+        const ok = judged(q, a);
+        const t = q.type === "buzz" ? buzzText(a) || "押した" : answerTextOf(q, a);
+        const pts = answerPoints(q, a);
+        return h("td", { class: `qb-c${ok === true ? " ok" : ok === false ? " ng" : ""}${cur}`, title: `${t}${pts ? `（${signed(pts)}点）` : ""}` },
+          h("b", null, ok === true ? "○" : ok === false ? "×" : "？"), h("small", null, t || "—"));
+      }));
+  });
+  const fold = h("details", { class: "fold qb", open: GA.qbOpen !== false, ontoggle: (e) => { GA.qbOpen = e.currentTarget.open; } },
+    h("summary", null, h("span", null, `全員の成績と回答（第1〜${upto + 1}問）`), icon("chevron")),
+    h("div", { class: "qb-wrap" }, h("table", { class: "qb-table" },
+      h("thead", null, h("tr", null, h("th", { scope: "col" }, "順位"), h("th", { scope: "col", class: "qb-nm" }, "名前"), h("th", { scope: "col" }, "合計"),
+        idx.map((i) => h("th", { scope: "col", class: i === L.index && L.phase !== "results" ? "cur" : null, title: qz.questions[i]?.text ?? "" }, `第${i + 1}問`)))),
+      h("tbody", null, rows))),
+    h("p", { class: "qb-note" }, "○＝正解・×＝不正解・？＝まだ判定していない・「・」＝未回答・「—」＝その問題の解答者ではない人。点数は ○× を直すとすぐ変わります（参加者には、発表するまで出ません）。"));
+  return fold;
+}
+
 // 操作用（手元で進行と ○×判定をする）
 function paintOperator(P, L, qz, rem) {
   const q = qz.questions[L.index];
@@ -7053,7 +7092,7 @@ function paintOperator(P, L, qz, rem) {
       nextCard,
       group(`解答者 ${audience.length}人`, audience.map((m) => cell(m.name))));
   } else if (L.phase === "results") {
-    body = h("div", { class: "op-body" }, resultsBody(qz, true));
+    body = h("div", { class: "op-body" }, resultsBody(qz, true), quizBoardEl(qz, L));
   } else {
     const canReveal = L.phase === "closed" || L.phase === "reveal";
     const isBuzz = q.type === "buzz";
@@ -7081,38 +7120,46 @@ function paintOperator(P, L, qz, rem) {
     const missing = audience.filter((m) => !answers.some((a) => a.uid === m.id && (!isBuzz || a.buzz)));
     const reading = L.read && (L.phase === "reading" || (isBuzz && L.phase === "question")) && !L.fullText;
     const fxs = effectList(L);
-    body = h("div", { class: "op-body" },
-      opExtras(L, qz),
-      fxs.length ? h("div", { class: "op-fx" }, "妨害：", fxs.map((f) => `${memberName(f.by)}→${memberName(f.target)}「${SABO_TYPES[f.type]?.label}」`).join("　")) : null,
-      h("div", { class: "card op-q" },
-        h("div", { class: "op-qtext" }, q.text || "（問題文なし）"),
-        quizImgEl(q.image, "op-qimg"),
-        reading ? h("div", { class: "op-readline" }, "画面の表示：", readTextEl(L, "op-readprog"),
-          h("button", { class: "btn-small ghost", onclick: () => quizSetPhase(L.phase, { fullText: true }) }, "全文を表示")) : null,
-        q.type === "choice" ? h("div", { class: "op-choices" }, (q.choices ?? []).map((c, k) =>
-          h("div", { class: `op-choice${q.answer === k ? " correct" : ""}`, style: `--c:${CHOICE_COLORS[k]}` }, `${CHOICE_MARKS[k]} ${c}`))) : null,
-        isCrowd(q) ? (() => {
-          const r = crowdResult(q, L.index);
-          return h("div", { class: "op-correct" }, `いまの集計（${q.type === "maj" ? (q.majMode === "minor" ? "少数派の勝ち" : "多数派の勝ち") : q.syncMode === "top" ? "いちばん多い答えだけ" : "2人以上そろえば正解"}）　`, answerLabel(q, r),
-            q.type === "maj" ? h("small", null, r.texts.map((c, k) => `${CHOICE_MARKS[k]} ${c} ${r.counts[k]}人`).join("　")) : null,
-            q.type === "sync" && r.groups.length ? h("small", null, "答えのまとまり：", r.groups.map((g) => `${g.text} ${g.n}人`).join("・"), "（書き方の違いは ○× で直してください）") : null);
-        })()
-        : isSeqType(q) || q.type === "vote" ? h("div", { class: "op-correct" }, "正解：", answerLabel(q, revealAnswerOf(q)) || "（アンケートを選んでください）",
-          q.type === "vote" ? h("small", null, `（アンケート「${S.polls.get(q.pollId)?.question ?? "なし"}」の今の集計）`) : null)
-          : q.type !== "choice" ? h("div", { class: "op-correct" }, "正解：", q.answer || "（未設定）") : null,
-        h("div", { class: "cell-sub" }, [
-          q.phone !== false ? "スマホに問題文を表示しています" : "スマホには問題文を表示していません",
-          L.read ? "問題読みあり" : "問題読みなし",
-        ].join(" ・ ")),
-        !L.read && L.phase === "question" && !answers.length
-          ? h("button", { class: "btn-small ghost", onclick: () => quizOpenQuestion(qz, L.index, true) }, "問題読みを入れて出し直す") : null),
-      L.phase === "reading" ? h("p", { class: "op-note" }, "問題を読み上げてください。読み終わったら「解答開始」で解答を受け付けます（選択肢もそこで表示されます）。") : null,
-      L.phase === "reading" ? null : group(`${isBuzz ? "早押しの順番" : "回答"}（${list.length} / ${audience.length}人）`, list.length ? list : none("まだありません"),
-        isBuzz ? `押した順に解答権が移ります。解答権を得た人は${BUZZ_ANSWER_SEC}秒以内に答えを送ります（間に合わなければ誤答）。答えを見て○×を付けてください。×なら自動で次の人へ移り、表示用の画面の「誤答」に出ます。`
-          : "自動で採点しています。○×を押すと手動で直せます（もう一度押すと自動に戻ります）。"),
-      missing.length && L.phase !== "reading" ? group("未回答", cell(h("span", { class: "secondary" }, missing.map((m) => m.name).join("・")))) : null,
-      nextCard,
-      h("p", { class: "op-note" }, "ここで付けた○×は、発表するまで表示用の画面や参加者には出ません（早押しの×は、すぐ「誤答」として出ます）。締切のあと、下のボタンで「回答」「正解」「○×」を好きな順に出せます。名前の横の「回答」「○×」で1人ずつ出すこともできます。"));
+    // v114 PC では3列（左：問題と次の問題・中：回答と未回答・右：全員の成績と回答）。スマホは縦に並べる
+    body = h("div", { class: "op-body op-cols" },
+      h("div", { class: "op-col a" },
+          opExtras(L, qz),
+          fxs.length ? h("div", { class: "op-fx" }, "妨害：", fxs.map((f) => `${memberName(f.by)}→${memberName(f.target)}「${SABO_TYPES[f.type]?.label}」`).join("　")) : null,
+          h("div", { class: "card op-q" },
+            h("div", { class: "op-qtext" }, q.text || "（問題文なし）"),
+            quizImgEl(q.image, "op-qimg"),
+            reading ? h("div", { class: "op-readline" }, "画面の表示：", readTextEl(L, "op-readprog"),
+              h("button", { class: "btn-small ghost", onclick: () => quizSetPhase(L.phase, { fullText: true }) }, "全文を表示")) : null,
+            q.type === "choice" ? h("div", { class: "op-choices" }, (q.choices ?? []).map((c, k) =>
+              h("div", { class: `op-choice${q.answer === k ? " correct" : ""}`, style: `--c:${CHOICE_COLORS[k]}` }, `${CHOICE_MARKS[k]} ${c}`))) : null,
+            isCrowd(q) ? (() => {
+              const r = crowdResult(q, L.index);
+              return h("div", { class: "op-correct" }, `いまの集計（${q.type === "maj" ? (q.majMode === "minor" ? "少数派の勝ち" : "多数派の勝ち") : q.syncMode === "top" ? "いちばん多い答えだけ" : "2人以上そろえば正解"}）　`, answerLabel(q, r),
+                q.type === "maj" ? h("small", null, r.texts.map((c, k) => `${CHOICE_MARKS[k]} ${c} ${r.counts[k]}人`).join("　")) : null,
+                q.type === "sync" && r.groups.length ? h("small", null, "答えのまとまり：", r.groups.map((g) => `${g.text} ${g.n}人`).join("・"), "（書き方の違いは ○× で直してください）") : null);
+            })()
+            : isSeqType(q) || q.type === "vote" ? h("div", { class: "op-correct" }, "正解：", answerLabel(q, revealAnswerOf(q)) || "（アンケートを選んでください）",
+              q.type === "vote" ? h("small", null, `（アンケート「${S.polls.get(q.pollId)?.question ?? "なし"}」の今の集計）`) : null)
+              : q.type !== "choice" ? h("div", { class: "op-correct" }, "正解：", q.answer || "（未設定）") : null,
+            h("div", { class: "cell-sub" }, [
+              q.phone !== false ? "スマホに問題文を表示しています" : "スマホには問題文を表示していません",
+              L.read ? "問題読みあり" : "問題読みなし",
+            ].join(" ・ ")),
+            !L.read && L.phase === "question" && !answers.length
+              ? h("button", { class: "btn-small ghost", onclick: () => quizOpenQuestion(qz, L.index, true) }, "問題読みを入れて出し直す") : null),
+          L.phase === "reading" ? h("p", { class: "op-note" }, "問題を読み上げてください。読み終わったら「解答開始」で解答を受け付けます（選択肢もそこで表示されます）。") : null,
+          nextCard,
+          h("p", { class: "op-note" }, "ここで付けた○×は、発表するまで表示用の画面や参加者には出ません（早押しの×は、すぐ「誤答」として出ます）。締切のあと、下のボタンで「回答」「正解」「○×」を好きな順に出せます。名前の横の「回答」「○×」で1人ずつ出すこともできます。"),
+      ),
+      h("div", { class: "op-col b" },
+          L.phase === "reading" ? null : group(`${isBuzz ? "早押しの順番" : "回答"}（${list.length} / ${audience.length}人）`, list.length ? list : none("まだありません"),
+            isBuzz ? `押した順に解答権が移ります。解答権を得た人は${BUZZ_ANSWER_SEC}秒以内に答えを送ります（間に合わなければ誤答）。答えを見て○×を付けてください。×なら自動で次の人へ移り、表示用の画面の「誤答」に出ます。`
+              : "自動で採点しています。○×を押すと手動で直せます（もう一度押すと自動に戻ります）。"),
+          missing.length && L.phase !== "reading" ? group("未回答", cell(h("span", { class: "secondary" }, missing.map((m) => m.name).join("・")))) : null,
+      ),
+      h("div", { class: "op-col c" },
+          quizBoardEl(qz, L),
+      ));
   }
 
   const revealing = L.phase === "closed" || L.phase === "reveal";
@@ -7127,10 +7174,15 @@ function paintOperator(P, L, qz, rem) {
     h("button", { class: "pr-btn danger", onclick: quizEnd }, quizEndArmed() ? "もう一度押して終了" : "終了"));
   // 入力中の欄（操作用はないが念のため）やスクロール位置を保つ
   const scroll = P.querySelector(".op-body")?.scrollTop ?? 0;
+  const qbx = P.querySelector(".qb-wrap")?.scrollLeft ?? 0;
+  const colY = [...P.querySelectorAll(".op-col")].map((c) => c.scrollTop);
   const an = quizAutoNote(L, qz);
   setKids(P, head, body, an ? h("div", { class: "op-auto" }, h("span", { class: "live-dot" }), h("span", { class: "op-auto-t" }, an)) : null, foot);
   const ob = P.querySelector(".op-body");
   if (ob) ob.scrollTop = scroll;
+  const qbw = P.querySelector(".qb-wrap");
+  if (qbw) qbw.scrollLeft = qbx;
+  P.querySelectorAll(".op-col").forEach((c, k) => { c.scrollTop = colY[k] ?? 0; });
 }
 
 function judgeButtons(a, ok) {
@@ -17088,6 +17140,76 @@ function gProgressEl(g, showSecret, selfIn = false) {
       h("span", { class: done === n ? "" : "gp-acts-wait" }, h("b", null, "まだ："), done === n ? "なし" : gNames(p.rows.filter((r) => !r.done).map((r) => r.u)))),
     p.secret && done && !selfIn ? h("p", { class: "gp-acts-note" }, showSecret ? "投票先は「答えを隠す」で隠せます。" : "だれに入れたかは、下の「答えを見る」を押すと出ます。") : null);
 }
+// v114 管理者の操作盤：遊ぶ人ごとに「状態・秘密（役職・お題・NGワード・数字・手札）・いまの操作・これまでの操作・チップ」を1つにまとめる。
+// 秘密と投票先は「答えを表示」を押している間だけ出す（管理者も遊んでいるゲームでは出さない）
+const G_NIGHT_VERB = { wolf: "襲撃", seer: "占い", knight: "護衛" };
+function gActLabel(g, key, u) {
+  let m = /^n(\d+)$/.exec(key);
+  if (m) return `夜${m[1]}${g.kind === "wolf" ? `の${G_NIGHT_VERB[gSecret(g, u)?.role] ?? "行動"}` : ""}`;
+  if ((m = /^v(\d+)b$/.exec(key))) return `決選${m[1]}`;
+  if ((m = /^v(\d+)$/.exec(key))) return `投票${m[1]}`;
+  if (/^g/.test(key)) return "お題当て";
+  if ((m = /^p(\d+)$/.exec(key))) return `${m[1]}回戦の順位`;
+  if (key === "p" || key === "t") return "操作";
+  return key;
+}
+function gActHistory(g, u) {
+  if (isCardKind(g.kind)) return [];
+  return [...S.gameActs.values()].filter((a) => a.gameId === g.id && a.uid === u && a.key && a.target != null && !/^[rxbio]\d*$/.test(a.key))
+    .sort((a, b) => (ts(a.at) || 0) - (ts(b.at) || 0))
+    .map((a) => `${gActLabel(g, a.key, u)}${S.members.has(a.target) || g.players?.includes(a.target) ? `→${memberName(a.target)}` : `「${a.target}」`}`);
+}
+function gBoardSecret(g, u) {
+  const s = gSecret(g, u);
+  if (isCardKind(g.kind)) return g.kind === "dfg" ? (s ? `手札${(s.hand ?? []).length}枚：${cardsText(sortHand(s.hand ?? [])) || "なし"}` : null) : null;
+  if (!s) return null;
+  if (g.kind === "wolf") {
+    const res = (s.results ?? []).map((r) => `${r.kind === "medium" ? "霊媒" : "占い"}${r.day}日目：${memberName(r.target)}は${r.wolf ? "人狼" : "人間"}`);
+    return [WOLF_ROLES[s.role]?.label ?? "?", ...res].join("　");
+  }
+  if (g.kind === "word") return `お題「${s.word ?? "?"}」${(g.minors ?? []).includes(u) ? "（少数派）" : ""}`;
+  if (g.kind === "num") return `数字 ${s.number ?? "?"}`;
+  if (g.kind === "ng") { const other = g.players.find((x) => x !== u); const w = other && gSecret(g, other)?.others?.[u]; return w ? `NG「${w}」` : null; }
+  return null;
+}
+function gBoardChips(g, u) {
+  if (g.kind === "bj" && g.bj) { const st = g.bj, bet = bjHandsOf(st, u).reduce((a, k) => a + (st.hands[k].bet ?? 0), 0); return `${st.chips?.[u] ?? 0}${bet ? `（BET ${bet}）` : ""}`; }
+  if (g.kind === "rl" && g.rl) return String(g.rl.chips?.[u] ?? 0);
+  return null;
+}
+function gBoardEl(g, showSecret, meIn) {
+  const p = gActProgress(g);
+  const now = new Map((p?.rows ?? []).map((r) => [r.u, r]));
+  const done = p && !p.turn ? p.rows.filter((r) => r.done).length : 0;
+  const see = showSecret && !meIn;
+  const canSee = !meIn && g.kind !== "bj" && g.kind !== "rl";
+  const dead = (u) => (g.kind === "wolf" && !(g.alive ?? g.players).includes(u)) || (g.kind === "ng" && ngOut(g, u));
+  const rows = (g.players ?? []).map((u) => {
+    const r = now.get(u);
+    const st = dead(u) ? (g.kind === "ng" ? "OUT" : "死亡") : p?.turn && r ? "手番" : r ? (r.done ? "済み" : "まだ") : "";
+    const sec = gBoardSecret(g, u);
+    const hist = gActHistory(g, u);
+    const chips = gBoardChips(g, u);
+    const nowText = r?.done && r.to ? (p.secret && !see ? "（投票先は隠しています）" : r.to) : "";
+    return h("div", { class: `gb-row${dead(u) ? " dead" : ""}${r && !r.done && !p.turn ? " wait" : ""}`, "data-uid": u },
+      h("div", { class: "gb-top" },
+        h("span", { class: `pc-sw${pColor(u) ? "" : " none"}`, style: pcVars(u), "aria-hidden": "true" }, [...memberName(u)][0]),
+        h("b", { class: "gb-nm" }, memberName(u)),
+        st ? h("span", { class: `gb-st ${{ 済み: "ok", まだ: "wait", 手番: "turn" }[st] ?? "out"}` }, st === "済み" ? "✓ 済み" : st === "まだ" ? "… まだ" : st) : null,
+        chips != null ? h("span", { class: "gb-chips" }, "チップ ", h("b", null, chips)) : null),
+      canSee || sec && g.kind === "dfg" ? h("div", { class: "gb-line" }, h("span", { class: "gb-k" }, g.kind === "wolf" ? "役職" : g.kind === "dfg" ? "手札" : "秘密"),
+        h("span", { class: `gb-v${see ? "" : " hide"}` }, see ? sec ?? "…（まだ届いていません）" : "●●●")) : null,
+      nowText ? h("div", { class: "gb-line" }, h("span", { class: "gb-k" }, p.label), h("span", { class: "gb-v" }, nowText)) : null,
+      hist.length && !meIn ? h("div", { class: "gb-line" }, h("span", { class: "gb-k" }, "これまで"), h("span", { class: `gb-v small${see ? "" : " hide"}` }, see ? hist.join("　") : `${hist.length}回の操作（答えを表示すると出ます）`)) : null);
+  });
+  return h("section", { class: "gb", "aria-label": "操作盤（全員の状態）" },
+    h("div", { class: "gb-head" },
+      h("div", null, h("b", null, "操作盤"), h("span", { class: "gb-sub" }, p && !p.turn ? `${p.label}：済み ${done} / ${p.rows.length}人` : p?.turn ? `${p.label}：${memberName(p.rows[0].u)}` : `${(g.players ?? []).length}人`)),
+      canSee ? h("button", { type: "button", class: `btn-small gb-eye${see ? " on" : ""}`, "aria-pressed": String(see), onclick: () => { GA.showAns = !GA.showAns; scheduleRender(); } }, icon(see ? "eye" : "lock"), see ? "答えを隠す" : "答えを表示") : null),
+    p && !p.turn ? h("div", { class: "gp-acts-bar", "aria-hidden": "true" }, h("span", { style: `width:${p.rows.length ? (done / p.rows.length) * 100 : 0}%` })) : null,
+    h("div", { class: "gb-list" }, rows),
+    meIn ? h("p", { class: "gb-note" }, "あなたも遊んでいるので、役職・答え・投票先は出しません。") : canSee && !see ? h("p", { class: "gb-note" }, "役職・お題・投票先は「答えを表示」で出ます。画面をほかの人に見られないように注意してください。") : null);
+}
 // v98 NGワード：話題のお題を変える（管理者）。null で消す
 function setGameTopic(g, topic) {
   const t = topic == null ? null : String(topic).trim().slice(0, 80) || null;
@@ -18856,17 +18978,6 @@ function gamesAdmin() {
     else if (g.kind === "num" && g.phase === "play" && numRankOn(g)) next = btn("順位表へ進む", numToRank);
     else if (g.kind === "num" && g.phase === "rank") next = btn("締め切って答え合わせ", numEnd);
     else if (gLive(g) && !isCardKind(g.kind)) next = btn(g.kind === "num" && numRounds(g) > 1 ? `第${g.round ?? 1}回の答え合わせ` : "終了して答え合わせ", g.kind === "ng" ? ngEnd : numEnd);
-    const ans = (u) => {
-      const s = gSecret(g, u);
-      if (!s) return "…";
-      if (g.kind === "wolf") return WOLF_ROLES[s.role]?.label ?? "?";
-      if (g.kind === "word") return s.word;
-      if (g.kind === "num") return String(s.number);
-      if (g.kind === "dfg") return cardsText(sortHand(s.hand ?? [])) || "（なし）";
-      const other = g.players.find((x) => x !== u);
-      return (other && gSecret(g, other)?.others?.[u]) ?? "…";
-    };
-    const dead = (u) => (g.kind === "wolf" && !(g.alive ?? g.players).includes(u)) || (g.kind === "ng" && ngOut(g, u));
     // v99 管理者も遊んでいるゲーム：役職・お題・手札・投票先は、この画面にも出さない（進める・戻す・時間の操作はできる）
     const meIn = !g.demo && g.players.includes(S.user?.uid);
     if (meIn) GA.showAns = false;
@@ -18880,37 +18991,40 @@ function gamesAdmin() {
       g.demo ? null : gSwitchBar(g),
       meIn ? h("div", { class: "gp-selfplay" }, h("div", null, h("b", null, "あなたも遊んでいます"), h("small", null, "役職・答え・手札・投票先は、この画面にも出しません。進める・戻す・時間の操作はここと自分の画面の両方でできます。")),
         h("button", { class: "btn-filled", onclick: () => { GV.play = g.id; GV.hidden.delete(`${g.id}:false`); GV.hidden.delete(`${g.id}:true`); paintGameLive(); } }, icon("people"), "自分の画面で遊ぶ")) : null,
-      h("div", { class: "gp-head" }, h("h2", null, g.title), h("span", { class: `gp-phase${gLive(g) ? " live" : ""}${GA.pk !== phaseKey(g) ? " pop" : ""}` }, gPhaseText(g)), gTimer(g)),
-      h("p", { class: `gl-prompt${g.phase === "ended" ? " gp-final" : ""}` }, gPrompt(g)),
-      !isCardKind(g.kind) && g.opts?.auto && gLive(g) ? h("div", { class: "gp-auto" }, icon("play"), "自動の司会がオンです。管理者の端末（この操作用の画面か、表示用画面）のどれか1台でアプリを開いたままにしてください（すべて閉じると進行が止まります）。") : null,
-      gPtCard(g),
-      g.kind === "rl" && rlLottery(g) && gLive(g) ? h("div", { class: "gp-auto" }, icon("play"), "管理者の端末が進行役です。この操作用の画面か表示用画面のどれか1台で、終わるまでアプリを開いたままにしてください（すべて閉じると進行が止まります）。")
-      : isCardKind(g.kind) && gLive(g) ? h("div", { class: "gp-auto" }, icon("play"), cardManual(g.opts)
-        ? "あなた（管理者）がディーラーです。下の「ディーラーの操作」のボタンで、配る・カードを開ける・次の回へ を進めてください。参加者のヒット・スタンドなどはこの端末が反映するので、この操作用の画面か表示用画面のどれか1台で、終わるまでアプリを開いたままにしてください。"
-        : "管理者の端末がディーラー（進行役）です。この操作用の画面か表示用画面のどれか1台で、終わるまでアプリを開いたままにしてください（すべて閉じると進行が止まります）。") : null,
-      isCardKind(g.kind) ? h("div", { class: "gl-card" }, g.kind === "bj" ? bjTable(g) : g.kind === "rl" ? rlTable(g, "a") : dfgTable(g)) : null,
-      gProgressEl(g, GA.showAns && !meIn, meIn),
-      (g.kind === "ng" || g.kind === "word") && gLive(g) ? ngTopicBox(g) : null,
-      isCardKind(g.kind) && cardManual(g.opts) && gLive(g) ? cardDealerBox(g) : null,
-      h("div", { class: "gp-actions" }, next,
-        h("button", { class: "btn-small", onclick: () => openGameStage(g) }, icon("arrows"), "表示用画面を開く（PC・全画面）"),
-        h("button", { class: `btn-small${GSPEAK.on ? " on" : ""}`, onclick: () => { GSPEAK.on = !GSPEAK.on; if (GSPEAK.on) gameSpeak("読み上げをオンにしました"); else window.speechSynthesis?.cancel(); scheduleRender(); } }, GSPEAK.on ? "読み上げ：オン" : "読み上げ：オフ")),
-      gLive(g) ? h("p", { class: "gp-two" }, icon("arrows"), g.demo ? "デモはこの端末の中だけで動くので、表示用画面もこの端末で開きます（閉じるとこの画面に戻ります）。"
-        : "表示用（みんなに見せる画面）と操作用（この画面）は別の画面です。PC で「表示用画面を開く」を押してプロジェクターやテレビに映し、進行はスマホのこの画面で操作できます（PC とスマホの両方に管理者でログイン）。表示用画面には操作ボタンは出ません。") : null,
-      gLive(g) || gameCanUndo(g) ? group("場面の操作", [h("div", { class: "cell" }, gameCtlBar(g))], GAME_CTL_NOTE) : null,
-      g.kind === "num" && g.phase === "rank" ? group("みんなの順位表（小さい順）", [h("div", { class: "cell" }, numBoardEl(g))]) : null,
-      gRevealList(g), numHistCard(g),
-      g.kind === "bj" || g.kind === "rl" || meIn ? null : group(null, [
-        h("button", { class: "cell cell-button", onclick: () => { GA.showAns = !GA.showAns; scheduleRender(); } }, icon("lock"), GA.showAns ? (g.kind === "dfg" ? "手札を隠す" : "答えを隠す") : g.kind === "dfg" ? "全員の手札を見る（進行役用）" : `答えを見る（${g.kind === "wolf" ? "役職" : g.kind === "num" ? "数字" : g.kind === "ng" ? "NGワード" : "お題"}を表示。司会用）`),
-        GA.showAns ? h("div", { class: "cell gp-answers" }, g.players.map((u) => h("div", { class: `gp-ans${dead(u) ? " dead" : ""}` }, h("span", null, memberName(u)), h("b", null, ans(u)),
-          g.actKey && gAct(g, g.actKey, u) && !isCardKind(g.kind) ? h("small", null, g.phase === "guess" ? `答え「${gAct(g, g.actKey, u)}」` : `→ ${memberName(gAct(g, g.actKey, u))}`) : null))) : null,
-      ], "画面をほかの人に見られないように注意してください。"),
-      group("参加者へのログ（これまでの出来事）", [logPubEditor(g.kind, () => S.games.get(g.id)?.logPub, (v) => setLogPub(g, v))], "「〜さんが処刑されました」など、これまでに起きたことを参加者が見られるかどうかです。選んだ分だけ参加者のスマホの「ログを見る」に出て、ゲーム中に変えてもすぐ反映されます。いまの場面・やること・残り時間は、この設定に関係なく全員のスマホに出ます。管理者には下の「進行」に全部出ます。"),
-      g.demo ? null : group("観戦", [field("遊ばない人も観戦できる", (() => { const t = toggle(!!g.watch); t.addEventListener("change", () => guard(null, () => updateDoc(D("games", g.id), { watch: t.checked }))); return t; })())], WATCH_NOTE),
-      h("div", { class: "group-header standalone" }, "進行"), h("div", { class: "gl-card" }, gLogList(g)),
-      h("div", { class: "gp-actions" },
-        gLive(g) ? (() => { const b = h("button", { class: "text-btn destructive" }, "ゲームを終える（答えを公開）"); b.addEventListener("click", () => { if (confirm("ゲームを終えて、全員に答えを公開しますか？")) gameGo(g, gameForceEnd, b); }); return b; })() : null,
-        g.demo ? null : h("button", { class: "text-btn destructive", onclick: () => { if (confirm(`「${g.title}」を削除しますか？（記録も消えます）`)) guard(null, async () => { await deleteGame(g); GA.open = null; toast("削除しました"); }); } }, "削除")));
+      // v114 PC では3列（左：進行と場面の操作・中：テーブルと操作盤・右：結果とログと設定）。スマホは縦に並べる
+      h("div", { class: "gp-cols" },
+        h("div", { class: "gp-col a" },
+          h("div", { class: "gp-head" }, h("h2", null, g.title), h("span", { class: `gp-phase${gLive(g) ? " live" : ""}${GA.pk !== phaseKey(g) ? " pop" : ""}` }, gPhaseText(g)), gTimer(g)),
+          h("p", { class: `gl-prompt${g.phase === "ended" ? " gp-final" : ""}` }, gPrompt(g)),
+          !isCardKind(g.kind) && g.opts?.auto && gLive(g) ? h("div", { class: "gp-auto" }, icon("play"), "自動の司会がオンです。管理者の端末（この操作用の画面か、表示用画面）のどれか1台でアプリを開いたままにしてください（すべて閉じると進行が止まります）。") : null,
+          gPtCard(g),
+          g.kind === "rl" && rlLottery(g) && gLive(g) ? h("div", { class: "gp-auto" }, icon("play"), "管理者の端末が進行役です。この操作用の画面か表示用画面のどれか1台で、終わるまでアプリを開いたままにしてください（すべて閉じると進行が止まります）。")
+          : isCardKind(g.kind) && gLive(g) ? h("div", { class: "gp-auto" }, icon("play"), cardManual(g.opts)
+            ? "あなた（管理者）がディーラーです。下の「ディーラーの操作」のボタンで、配る・カードを開ける・次の回へ を進めてください。参加者のヒット・スタンドなどはこの端末が反映するので、この操作用の画面か表示用画面のどれか1台で、終わるまでアプリを開いたままにしてください。"
+            : "管理者の端末がディーラー（進行役）です。この操作用の画面か表示用画面のどれか1台で、終わるまでアプリを開いたままにしてください（すべて閉じると進行が止まります）。") : null,
+          (g.kind === "ng" || g.kind === "word") && gLive(g) ? ngTopicBox(g) : null,
+          isCardKind(g.kind) && cardManual(g.opts) && gLive(g) ? cardDealerBox(g) : null,
+          h("div", { class: "gp-actions" }, next,
+            h("button", { class: "btn-small", onclick: () => openGameStage(g) }, icon("arrows"), "表示用画面を開く（PC・全画面）"),
+            h("button", { class: `btn-small${GSPEAK.on ? " on" : ""}`, onclick: () => { GSPEAK.on = !GSPEAK.on; if (GSPEAK.on) gameSpeak("読み上げをオンにしました"); else window.speechSynthesis?.cancel(); scheduleRender(); } }, GSPEAK.on ? "読み上げ：オン" : "読み上げ：オフ")),
+          gLive(g) ? h("p", { class: "gp-two" }, icon("arrows"), g.demo ? "デモはこの端末の中だけで動くので、表示用画面もこの端末で開きます（閉じるとこの画面に戻ります）。"
+            : "表示用（みんなに見せる画面）と操作用（この画面）は別の画面です。PC で「表示用画面を開く」を押してプロジェクターやテレビに映し、進行はスマホのこの画面で操作できます（PC とスマホの両方に管理者でログイン）。表示用画面には操作ボタンは出ません。") : null,
+          gLive(g) || gameCanUndo(g) ? group("場面の操作", [h("div", { class: "cell" }, gameCtlBar(g))], GAME_CTL_NOTE) : null,
+        ),
+        h("div", { class: "gp-col b" },
+          isCardKind(g.kind) ? h("div", { class: "gl-card" }, g.kind === "bj" ? bjTable(g) : g.kind === "rl" ? rlTable(g, "a") : dfgTable(g)) : null,
+          gBoardEl(g, GA.showAns, meIn),
+          g.kind === "num" && g.phase === "rank" ? group("みんなの順位表（小さい順）", [h("div", { class: "cell" }, numBoardEl(g))]) : null,
+        ),
+        h("div", { class: "gp-col c" },
+          gRevealList(g), numHistCard(g),
+          group("参加者へのログ（これまでの出来事）", [logPubEditor(g.kind, () => S.games.get(g.id)?.logPub, (v) => setLogPub(g, v))], "「〜さんが処刑されました」など、これまでに起きたことを参加者が見られるかどうかです。選んだ分だけ参加者のスマホの「ログを見る」に出て、ゲーム中に変えてもすぐ反映されます。いまの場面・やること・残り時間は、この設定に関係なく全員のスマホに出ます。管理者には下の「進行」に全部出ます。"),
+          g.demo ? null : group("観戦", [field("遊ばない人も観戦できる", (() => { const t = toggle(!!g.watch); t.addEventListener("change", () => guard(null, () => updateDoc(D("games", g.id), { watch: t.checked }))); return t; })())], WATCH_NOTE),
+          h("div", { class: "group-header standalone" }, "進行"), h("div", { class: "gl-card" }, gLogList(g)),
+          h("div", { class: "gp-actions" },
+            gLive(g) ? (() => { const b = h("button", { class: "text-btn destructive" }, "ゲームを終える（答えを公開）"); b.addEventListener("click", () => { if (confirm("ゲームを終えて、全員に答えを公開しますか？")) gameGo(g, gameForceEnd, b); }); return b; })() : null,
+            g.demo ? null : h("button", { class: "text-btn destructive", onclick: () => { if (confirm(`「${g.title}」を削除しますか？（記録も消えます）`)) guard(null, async () => { await deleteGame(g); GA.open = null; toast("削除しました"); }); } }, "削除")),
+        )));
   }
 
   return {
@@ -18922,7 +19036,9 @@ function gamesAdmin() {
       paintOpts();
       const open = GA.open ? S.games.get(GA.open) : null;
       if (GA.open && !open && !S.meta.games?.pending) GA.open = null;
+      const colY = [...panel.querySelectorAll(".gp-col")].map((c) => c.scrollTop); // v114 3列の中のスクロール位置を保つ
       setKids(panel, open ? gamePanel(open) : null);
+      panel.querySelectorAll(".gp-col").forEach((c, k) => { c.scrollTop = colY[k] ?? 0; });
       list.hidden = setup.hidden = !!open;
       if ((open?.id ?? null) !== lastOpen) { lastOpen = open?.id ?? null; vtIn(open ? panel : setup); if (!open) vtIn(list); }
       if (open) return;
@@ -18960,6 +19076,7 @@ const DEV_ACCESS = [
   ["games", "ゲーム（人狼など）の進行", "全員", "NGワードの「アウト」だけ（遊んでいる人）"],
   ["gameSecrets / gameActs", "配った役職・お題・手札／夜の行動・投票・カードの操作", "本人の分だけ", "自分の行動・投票・カードの操作（受付中の回だけ）"],
   ["playLogs", "終わったクイズ・ゲームの記録（役職や全員の回答を含む）", "読めない", "—"],
+  ["videoKit", "動画編集の共有メモ・分担・撮影リスト・素材のリンク・名場面メモ", "読めない", "—"],
   ["gameWords", "管理者が足したNGワード・ワード人狼の言葉", "読めない", "—"],
   ["boards / matches", "作戦ボード・試合の記録（フットサル）", "公開したものだけ", "許可・指名されたときだけ"],
   ["personFields / personInfo", "参加者の情報（住所・大学など）", "読めない（本人の分も）", "—"],
@@ -19068,6 +19185,309 @@ function paintDev() {
     h("h1", { class: "dv-h1" }, "ルールテストとアプリの構成"),
     h("div", { class: "seg-wrap" }, seg),
     body));
+}
+
+// ---------------------------------------------------------------- 動画編集用ページ（管理者）
+// 旅行の動画を作るときに、管理者どうしで共有したい情報をまとめた全画面のページ（左上のボタンから開く）。
+// データは旅行ごとの videoKit に入れる。参加者が読める一覧（ルールの readAll など）に入っていないので、ルール上は管理者だけが読み書きできる。
+// ふだんは読まず、このページを開いている間だけ購読する。
+//   videoKit/memo … { text, by, byName, at }：共有メモ
+//   ほかの文書   … kind：task（編集の分担）/ shot（撮影リスト）/ link（素材・BGM のリンク）/ scene（名場面メモ）
+const VK = { open: false, tab: "color", keys: null, pc: null, memoAt: 0, form: {}, refs: null };
+const VK_TABS = [["color", "カラー"], ["memo", "メモ・分担"], ["shot", "撮影リスト"], ["link", "素材・BGM"], ["time", "時刻表"], ["telop", "テロップ"]];
+const VK_CATS = ["素材", "BGM", "効果音", "完成版", "その他"];
+const VK_STATUS = [["todo", "まだ"], ["doing", "作業中"], ["done", "完了"]];
+const VK_MAX = { text: 120, who: 30, memo: 5000, url: 500, note: 300 };
+const VK_TASK_PRESETS = ["オープニング", "1日目", "2日目", "クイズ・ゲーム", "エンディング", "BGM・効果音選び", "テロップ入れ", "書き出し・共有"];
+const VK_SHOT_PRESETS = ["集合写真（全員）", "出発・移動中", "食事", "宿・部屋の様子", "クイズ・ゲームの決着の瞬間", "景色（引きの画）", "夜の様子", "解散前のひとこと"];
+const VK_URL_RE = /^https?:\/\/[^\s<>"]+$/i;
+const vkItems = (kind) => [...(S.videoKit?.values() ?? [])].filter((x) => x.kind === kind).sort((a, b) => (ts(a.createdAt) || 9e15) - (ts(b.createdAt) || 9e15));
+const vkAdd = (kind, data, msg) => fire(addDoc(C("videoKit"), { kind, ...data, by: S.user.uid, createdAt: serverTimestamp() }), msg);
+const vkSet = (id, patch) => fire(updateDoc(D("videoKit", id), patch));
+const vkDel = (x, what) => { if (confirm(`「${what}」を消しますか？（ほかの管理者の画面からも消えます）`)) fire(deleteDoc(D("videoKit", x.id)), "消しました"); };
+const vkCopy = (text, msg = "コピーしました") => navigator.clipboard?.writeText(text).then(() => toast(msg), () => toast("コピーできませんでした", true));
+const vkDay = (ms) => { const d = new Date(ms); return `${d.getMonth() + 1}月${d.getDate()}日（${"日月火水木金土"[d.getDay()]}）`; };
+const vkHM = (ms) => { const d = new Date(ms); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
+// 入力欄：再描画しても、書きかけの文字・カーソル・フォーカスを残す（VK.form に控える）
+function vkField(key, attrs = {}, tag = "input") {
+  const el = h(tag, { ...attrs, "data-vk": key });
+  if (VK.form[key] != null) el.value = VK.form[key];
+  else if (attrs.value != null) el.value = attrs.value;
+  el.addEventListener("input", () => { VK.form[key] = el.value; });
+  el.addEventListener("change", () => { VK.form[key] = el.value; });
+  return el;
+}
+const vkTake = (...keys) => keys.forEach((k) => delete VK.form[k]);
+
+function openVideoPage() {
+  if (!S.isAdmin) return;
+  closeVideoPage();
+  const el = h("div", { class: "vk-page", role: "dialog", "aria-modal": "true", "aria-label": "動画編集" });
+  document.body.append(el);
+  VK.open = true;
+  VK.pc = pcSection();
+  VK.form = {};
+  VK.refs = null;
+  if (!S.videoKit) S.videoKit = new Map();
+  listen("videoKit", C("videoKit"), (s) => { if (s) S.videoKit = toMap(s); });
+  VK.keys = (e) => { if (e.key === "Escape" && !document.querySelector(".rp") && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? "")) closeVideoPage(); };
+  document.addEventListener("keydown", VK.keys);
+  paintVideo(true);
+  el.querySelector(".gl-close")?.focus();
+}
+function closeVideoPage() {
+  document.querySelector(".vk-page")?.remove();
+  if (VK.keys) document.removeEventListener("keydown", VK.keys);
+  VK.keys = null;
+  if (!VK.open) return;
+  VK.open = false;
+  unlisten("videoKit");
+  S.videoKit = new Map();
+}
+
+// 時刻表：しおり・クイズとゲームの記録・名場面メモを、時刻の順に1本にする
+function vkTimeline() {
+  const out = [];
+  for (const p of sortedPlans()) {
+    const t = new Date(`${p.date}T${p.start}`).getTime();
+    if (t) out.push({ t, tag: "しおり", cls: "plan", text: p.title, sub: [p.end ? `〜${p.end}` : "", p.place].filter(Boolean).join("　") });
+  }
+  for (const P of S.playLogs?.values() ?? []) {
+    const t = P.startedAt || P.endedAt;
+    if (t) out.push({ t, end: P.endedAt, tag: plKindLabel(P), cls: P.kind === "quiz" ? "quiz" : "game", text: P.title || plKindLabel(P), sub: plSummary(P), P });
+  }
+  for (const x of vkItems("scene")) if (x.t) out.push({ t: x.t, tag: "名場面", cls: "scene", text: x.text, sub: x.who ? `撮った人・カメラ：${x.who}` : "", x });
+  return out.sort((a, b) => a.t - b.t);
+}
+const vkTimeText = (rows) => rows.map((r) => `${vkDay(r.t)} ${vkHM(r.t)}${r.end ? `〜${vkHM(r.end)}` : ""}　[${r.tag}] ${r.text}${r.sub ? `（${r.sub}）` : ""}`).join("\n");
+// テロップ：クイズ・ゲームの結果を1〜数行に
+function vkResultLines(P) {
+  if (P.kind === "quiz") return P.partial ? ["途中で終了"] : (P.scores ?? []).slice(0, 3).map((r, k) => `${k + 1}位　${plName(P, r.uid)}（${r.score}点）`);
+  const rk = isCardKind(P.game) ? (P.result?.ranking ?? []) : [];
+  if (rk.length) return [...rk].sort((a, b) => cardPlace(rk, a) - cardPlace(rk, b)).slice(0, 3).map((x) => `${cardPlace(rk, x)}位　${plName(P, x.uid)}`);
+  return [P.result?.text || "（結果なし）"];
+}
+
+function vkColorTab() {
+  VK.pc.update(sortedMembers());
+  return [h("p", { class: "vk-lead" }, "参加者ごとの色です。テロップ・字幕・名前の帯の色をそろえるのに使います。色はどの旅行でも同じです。"), VK.pc.el];
+}
+
+function vkMemoTab() {
+  const cur = S.videoKit.get("memo");
+  const edited = VK.form.memo != null;
+  const memo = vkField("memo", { class: "plain vk-memo", rows: "8", maxlength: String(VK_MAX.memo), placeholder: "例：\n・全体は5分くらい。BGMは明るめ\n・映さないでほしい人：○○さん（後ろ姿ならOK）\n・使いたい場面：2日目の夜のクイズ、最終日の集合写真", value: cur?.text ?? "" }, "textarea");
+  memo.addEventListener("input", () => { if (!VK.memoAt) VK.memoAt = ts(cur?.at) || 1; }, { once: true });
+  const save = h("button", { class: "btn-filled vk-save", type: "button" }, edited ? "メモを保存" : "保存済み");
+  save.disabled = !edited;
+  memo.addEventListener("input", () => { save.disabled = false; save.textContent = "メモを保存"; });
+  save.addEventListener("click", () => {
+    const now = S.videoKit.get("memo");
+    const text = (VK.form.memo ?? "").slice(0, VK_MAX.memo);
+    if (now && VK.memoAt && ts(now.at) > VK.memoAt && now.text !== text
+      && !confirm(`書いている間に、${now.byName ?? "ほかの管理者"}がメモを保存しました。\nあなたの内容で上書きしますか？\n（キャンセルすると、あなたの書きかけは残ったままです）`)) return;
+    guard(save, async () => {
+      await setDoc(D("videoKit", "memo"), { text, by: S.user.uid, byName: adminName(S.user.email), at: serverTimestamp() });
+      vkTake("memo"); VK.memoAt = 0; toast("メモを保存しました"); paintVideo(true);
+    });
+  });
+  const clash = edited && cur && VK.memoAt && ts(cur.at) > VK.memoAt;
+  const tasks = vkItems("task");
+  const done = tasks.filter((x) => x.status === "done").length;
+  const text = vkField("task-text", { type: "text", class: "plain", maxlength: String(VK_MAX.text), placeholder: "例：オープニング（〜1分）", "aria-label": "分担する作業" });
+  const who = vkField("task-who", { type: "text", class: "plain", maxlength: String(VK_MAX.who), placeholder: "担当（例：管理者2）", list: "vk-names", "aria-label": "担当" });
+  const addTask = (t, w = "") => { vkAdd("task", { text: t.slice(0, VK_MAX.text), who: w.slice(0, VK_MAX.who), status: "todo" }, `「${t}」を足しました`); };
+  const have = new Set(tasks.map((x) => x.text));
+  const presets = VK_TASK_PRESETS.filter((p) => !have.has(p));
+  return [
+    group("共有メモ", [
+      h("div", { class: "cell vk-memo-cell" }, memo),
+      clash ? h("div", { class: "cell vk-warn" }, `書いている間に ${cur.byName ?? "ほかの管理者"} が更新しました。保存すると上書きします。相手の内容：`, h("pre", { class: "vk-pre" }, cur.text ?? "")) : null,
+      h("div", { class: "cell vk-memo-foot" }, h("span", { class: "cell-sub" }, cur?.at ? `最後に保存：${cur.byName ?? "管理者"}（${plWhen(ts(cur.at))}）` : "まだ保存されていません"), save),
+    ], "管理者全員で同じメモを見て直せます。動画の方針・使いたい場面・映さないでほしい人（NG）などを書いておきます。参加者には見えません。"),
+    group(`編集の分担（${done} / ${tasks.length} 完了）`, [
+      ...tasks.map((x) => h("div", { class: `cell vk-row${x.status === "done" ? " done" : ""}` },
+        h("select", { class: "inline-select vk-st", "data-st": x.status ?? "todo", "aria-label": `${x.text}の進み具合`, onchange: (e) => vkSet(x.id, { status: e.target.value }) },
+          VK_STATUS.map(([v, l]) => h("option", { value: v, selected: (x.status ?? "todo") === v }, l))),
+        h("div", { class: "cell-main" }, h("div", { class: "vk-t" }, x.text), h("div", { class: "cell-sub" }, x.who ? `担当：${x.who}` : "担当：未定")),
+        h("button", { class: "vk-del", type: "button", "aria-label": `「${x.text}」を消す`, onclick: () => vkDel(x, x.text) }, icon("xmark")))),
+      presets.length ? h("div", { class: "cell vk-presets" }, h("span", { class: "cell-sub" }, "よく使う区切り："), presets.map((p) => h("button", { type: "button", class: "person-preset-btn", onclick: () => addTask(p) }, icon("plus"), p))) : null,
+      h("form", { class: "cell vk-add", onsubmit: (e) => {
+        e.preventDefault();
+        const t = (VK.form["task-text"] ?? "").trim();
+        if (!t) return toast("作業の名前を入れてください", true);
+        addTask(t, (VK.form["task-who"] ?? "").trim());
+        vkTake("task-text"); paintVideo(true);
+      } }, text, who, h("button", { class: "btn-small", type: "submit" }, icon("plus"), "追加")),
+    ], "動画をパートに分けて、だれが作るかと進み具合を共有します。"),
+  ];
+}
+
+function vkShotTab() {
+  const shots = vkItems("shot");
+  const done = shots.filter((x) => x.done).length;
+  const have = new Set(shots.map((x) => x.text));
+  const presets = VK_SHOT_PRESETS.filter((p) => !have.has(p));
+  const text = vkField("shot-text", { type: "text", class: "plain", maxlength: String(VK_MAX.text), placeholder: "例：2日目の朝、海で全員ジャンプ", "aria-label": "撮りたいもの" });
+  const who = vkField("shot-who", { type: "text", class: "plain", maxlength: String(VK_MAX.who), placeholder: "撮る人", list: "vk-names", "aria-label": "撮る人" });
+  const add = (t, w = "") => vkAdd("shot", { text: t.slice(0, VK_MAX.text), who: w.slice(0, VK_MAX.who), done: false }, `「${t}」を足しました`);
+  return [
+    h("div", { class: "vk-progress", role: "img", "aria-label": `撮影済み ${done} / ${shots.length}` },
+      h("div", { class: "vk-bar" }, h("i", { style: `width:${shots.length ? Math.round((done / shots.length) * 100) : 0}%` })), h("b", null, `${done} / ${shots.length}`), h("span", null, "撮影済み")),
+    group("撮りたいもの", [
+      ...shots.map((x) => h("label", { class: `cell vk-row vk-shot${x.done ? " done" : ""}` },
+        h("input", { type: "checkbox", class: "vk-check", checked: !!x.done, "aria-label": `${x.text}を撮影済みにする`, onchange: (e) => vkSet(x.id, { done: e.target.checked, doneBy: e.target.checked ? adminName(S.user.email) : null }) }),
+        h("div", { class: "cell-main" }, h("div", { class: "vk-t" }, x.text), h("div", { class: "cell-sub" }, [x.who ? `撮る人：${x.who}` : "撮る人：未定", x.done && x.doneBy ? `済みにした人：${x.doneBy}` : ""].filter(Boolean).join("　"))),
+        h("button", { class: "vk-del", type: "button", "aria-label": `「${x.text}」を消す`, onclick: (e) => { e.preventDefault(); vkDel(x, x.text); } }, icon("xmark")))),
+      shots.length ? null : h("div", { class: "cell" }, h("span", { class: "cell-sub" }, "まだありません。下の見本から足すか、自分で入れてください。")),
+      presets.length ? h("div", { class: "cell vk-presets" }, h("span", { class: "cell-sub" }, "見本："), presets.map((p) => h("button", { type: "button", class: "person-preset-btn", onclick: () => add(p) }, icon("plus"), p))) : null,
+      h("form", { class: "cell vk-add", onsubmit: (e) => {
+        e.preventDefault();
+        const t = (VK.form["shot-text"] ?? "").trim();
+        if (!t) return toast("撮りたいものを入れてください", true);
+        add(t, (VK.form["shot-who"] ?? "").trim());
+        vkTake("shot-text"); paintVideo(true);
+      } }, text, who, h("button", { class: "btn-small", type: "submit" }, icon("plus"), "追加")),
+    ], "撮り忘れを防ぐリストです。撮ったら左の四角を押します。ほかの管理者の画面にもすぐ反映されます。"),
+  ];
+}
+
+function vkLinkTab() {
+  const links = vkItems("link");
+  const cat = vkField("link-cat", { class: "inline-select", "aria-label": "種類" }, "select");
+  cat.append(...VK_CATS.map((c) => h("option", { value: c, selected: (VK.form["link-cat"] ?? "素材") === c }, c)));
+  const title = vkField("link-title", { type: "text", class: "plain", maxlength: String(VK_MAX.text), placeholder: "名前（例：1日目の動画まとめ）", "aria-label": "名前" });
+  const url = vkField("link-url", { type: "url", class: "plain", maxlength: String(VK_MAX.url), placeholder: "https://drive.google.com/…", "aria-label": "リンク（URL）" });
+  const note = vkField("link-note", { type: "text", class: "plain", maxlength: String(VK_MAX.note), placeholder: "メモ（例：クレジット表記が必要・商用不可）", "aria-label": "メモ" });
+  return [
+    ...VK_CATS.map((c) => {
+      const xs = links.filter((x) => (x.cat ?? "その他") === c);
+      if (!xs.length) return null;
+      return group(c, xs.map((x) => h("div", { class: "cell vk-row vk-link" },
+        h("div", { class: "cell-main" },
+          VK_URL_RE.test(x.url ?? "") ? h("a", { class: "vk-t vk-a", href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.title || x.url) : h("div", { class: "vk-t" }, x.title || "（名前なし）"),
+          x.note ? h("div", { class: "cell-sub" }, x.note) : null,
+          x.url ? h("div", { class: "vk-url" }, x.url) : null),
+        x.url ? h("button", { class: "vk-del", type: "button", "aria-label": `「${x.title || x.url}」のリンクをコピー`, onclick: () => vkCopy(x.url, "リンクをコピーしました") }, icon("copy")) : null,
+        h("button", { class: "vk-del", type: "button", "aria-label": `「${x.title || x.url}」を消す`, onclick: () => vkDel(x, x.title || x.url) }, icon("xmark")))));
+    }),
+    links.length ? null : group(null, [h("div", { class: "cell" }, h("span", { class: "cell-sub" }, "まだありません。撮った動画を置いた共有フォルダや、使う BGM のページを入れておくと、ほかの管理者がすぐ開けます。"))]),
+    group("リンクを足す", [
+      field("種類", cat), h("div", { class: "cell" }, title), h("div", { class: "cell" }, url), h("div", { class: "cell" }, note),
+      h("button", { class: "cell cell-button", type: "button", onclick: () => {
+        const t = (VK.form["link-title"] ?? "").trim(), u = (VK.form["link-url"] ?? "").trim();
+        if (!t && !u) return toast("名前かリンクを入れてください", true);
+        if (u && !VK_URL_RE.test(u)) return toast("リンクは https:// から始まる形で入れてください", true);
+        vkAdd("link", { cat: VK_CATS.includes(cat.value) ? cat.value : "その他", title: t.slice(0, VK_MAX.text), url: u.slice(0, VK_MAX.url), note: (VK.form["link-note"] ?? "").trim().slice(0, VK_MAX.note) }, "リンクを足しました");
+        vkTake("link-title", "link-url", "link-note"); paintVideo(true);
+      } }, icon("plus"), "リンクを追加"),
+    ], "BGM・効果音は、使ってよい条件（クレジット表記・商用利用など）をメモに書いておくと、あとで確認しやすくなります。"),
+  ];
+}
+
+function vkTimeTab() {
+  const rows = vkTimeline();
+  const pad = (n) => String(n).padStart(2, "0");
+  const nowLocal = () => { const d = new Date(nowS()); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const when = vkField("scene-at", { type: "datetime-local", class: "plain", "aria-label": "時刻" });
+  if (!when.value) when.value = nowLocal();
+  const text = vkField("scene-text", { type: "text", class: "plain", maxlength: String(VK_MAX.text), placeholder: "例：○○さんがクイズで大逆転", "aria-label": "何があったか" });
+  const who = vkField("scene-who", { type: "text", class: "plain", maxlength: String(VK_MAX.who), placeholder: "撮った人・カメラ（例：管理者1のスマホ）", list: "vk-names", "aria-label": "撮った人・カメラ" });
+  const days = new Map();
+  for (const r of rows) { const k = vkDay(r.t); if (!days.has(k)) days.set(k, []); days.get(k).push(r); }
+  return [
+    h("div", { class: "vk-actions" }, h("button", { class: "btn-small", type: "button", disabled: !rows.length, onclick: () => vkCopy(vkTimeText(rows), "時刻表を文字でコピーしました") }, icon("copy"), "文字でコピー")),
+    ...[...days].map(([d, rs]) => group(d, rs.map((r) => h("div", { class: `cell vk-row vk-time ${r.cls}` },
+      h("time", { class: "vk-clock" }, vkHM(r.t), r.end && r.end - r.t >= 60000 ? h("small", null, `〜${vkHM(r.end)}`) : null),
+      h("div", { class: "cell-main" }, h("div", { class: "vk-t" }, h("span", { class: `vk-tag ${r.cls}` }, r.tag), r.text), r.sub ? h("div", { class: "cell-sub" }, r.sub) : null),
+      r.P ? h("button", { class: "vk-del", type: "button", "aria-label": `「${r.text}」の進行を再生する`, onclick: () => openReplay(r.P) }, icon("play")) : null,
+      r.x ? h("button", { class: "vk-del", type: "button", "aria-label": `「${r.text}」を消す`, onclick: () => vkDel(r.x, r.text) }, icon("xmark")) : null)))),
+    rows.length ? null : group(null, [h("div", { class: "cell" }, h("span", { class: "cell-sub" }, "まだありません。しおりの予定・終わったクイズとゲーム・名場面メモが、ここに時刻の順で並びます。"))]),
+    group("名場面メモを足す", [
+      h("div", { class: "cell vk-when" }, when, h("button", { class: "btn-small", type: "button", onclick: () => { VK.form["scene-at"] = nowLocal(); paintVideo(true); } }, icon("clock"), "いま")),
+      h("div", { class: "cell" }, text), h("div", { class: "cell" }, who),
+      h("button", { class: "cell cell-button", type: "button", onclick: () => {
+        const t = (VK.form["scene-text"] ?? "").trim();
+        const at = new Date(VK.form["scene-at"] ?? when.value).getTime();
+        if (!t) return toast("何があったかを入れてください", true);
+        if (!at) return toast("時刻を入れてください", true);
+        vkAdd("scene", { t: at, text: t.slice(0, VK_MAX.text), who: (VK.form["scene-who"] ?? "").trim().slice(0, VK_MAX.who) }, "名場面メモを足しました");
+        vkTake("scene-text", "scene-at"); paintVideo(true);
+      } }, icon("plus"), "名場面メモを追加"),
+    ], "いい場面があったら、その場で「いま」を押して残しておくと、あとで撮影した時刻から素材を探せます。スマホやカメラの時計がずれていると、数分ずれることがあります。"),
+  ];
+}
+
+function vkTelopTab() {
+  const ms = sortedMembers();
+  const title = S.config.title || profileName(S.pid);
+  const logs = [...(S.playLogs?.values() ?? [])].sort((a, b) => (a.startedAt || a.endedAt || 0) - (b.startedAt || b.endedAt || 0));
+  const nameText = ["名前\t色", ...ms.map((m) => `${m.name}\t${pColor(m.id) ?? "（なし）"}`)].join("\n");
+  return [
+    group("旅行のタイトル", [h("div", { class: "cell vk-row" }, h("div", { class: "cell-main vk-big" }, title),
+      h("button", { class: "vk-del", type: "button", "aria-label": "タイトルをコピー", onclick: () => vkCopy(title) }, icon("copy")))]),
+    group(`名前（${ms.length}人）`, [
+      ...ms.map((m) => {
+        const c = pColor(m.id);
+        return h("div", { class: "cell vk-row vk-name" },
+          h("div", { class: "vk-tels" },
+            h("span", { class: "vk-tel line", style: c ? `--pc:${c}` : null }, m.name),
+            h("span", { class: `vk-tel band${c ? "" : " none"}`, style: pcVars(m.id) }, m.name)),
+          h("span", { class: "mono pc-hex" }, c ?? "色なし"),
+          h("button", { class: "vk-del", type: "button", "aria-label": `${m.name}さんの名前をコピー`, onclick: () => vkCopy(m.name) }, icon("copy")));
+      }),
+      ms.length ? h("button", { class: "cell cell-button", type: "button", onclick: () => vkCopy(nameText, "名前と色の一覧をコピーしました") }, icon("copy"), "名前と色の一覧をコピー（表計算に貼れます）") : null,
+    ], "左は文字に色、右は帯に色をつけた見本です。色は「カラー」で決めます。"),
+    logs.length ? group("クイズ・ゲームの結果", logs.map((P) => {
+      const lines = vkResultLines(P);
+      const text = [`${plKindLabel(P)}「${P.title || plKindLabel(P)}」`, ...lines].join("\n");
+      return h("div", { class: "cell vk-row vk-res" },
+        h("div", { class: "cell-main" }, h("div", { class: "vk-t" }, h("span", { class: `vk-tag ${P.kind === "quiz" ? "quiz" : "game"}` }, plKindLabel(P)), P.title || ""),
+          h("div", { class: "vk-lines" }, lines.map((l) => h("div", null, l))), h("div", { class: "cell-sub" }, plWhen(P.startedAt || P.endedAt))),
+        h("button", { class: "vk-del", type: "button", "aria-label": `「${P.title}」の結果をコピー`, onclick: () => vkCopy(text) }, icon("copy")));
+    }), "終わったクイズ・ゲームの結果です。テロップにそのまま貼れる形でコピーできます。")
+      : group("クイズ・ゲームの結果", [h("div", { class: "cell" }, h("span", { class: "cell-sub" }, "終わったクイズ・ゲームがあると、ここに結果が出ます。"))]),
+  ];
+}
+
+function paintVideo(force = false) {
+  const el = document.querySelector(".vk-page");
+  if (!el || !VK.open) return;
+  // 中身が変わっていなければ描き直さない（ゲームの進行のたびに描き直すと、開いているプルダウンが閉じるため）
+  const refs = [S.videoKit, S.playLogs, S.plans, S.members, S.pcolors, S.config, VK.tab, !!S.meta.videoKit];
+  if (!force && VK.refs && refs.every((x, i) => x === VK.refs[i])) return;
+  VK.refs = refs;
+  const act = document.activeElement?.dataset?.vk;
+  const sel = act && typeof document.activeElement.selectionStart === "number" ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+  const y = el.scrollTop;
+  const shots = vkItems("shot"), tasks = vkItems("task");
+  const badge = {
+    color: (() => { const n = sortedMembers().filter((m) => !pColor(m.id)).length; return n ? `色なし${n}` : ""; })(),
+    memo: tasks.length ? `${tasks.filter((x) => x.status === "done").length}/${tasks.length}` : "",
+    shot: shots.length ? `${shots.filter((x) => x.done).length}/${shots.length}` : "",
+    link: vkItems("link").length || "",
+    time: vkItems("scene").length ? `名場面${vkItems("scene").length}` : "",
+    telop: "",
+  };
+  const loading = !S.meta.videoKit;
+  const body = loading && VK.tab !== "color" && VK.tab !== "telop" ? [h("p", { class: "cell-sub vk-lead" }, "読み込んでいます…")]
+    : VK.tab === "memo" ? vkMemoTab() : VK.tab === "shot" ? vkShotTab() : VK.tab === "link" ? vkLinkTab() : VK.tab === "time" ? vkTimeTab() : VK.tab === "telop" ? vkTelopTab() : vkColorTab();
+  const names = [...new Set([...ADMIN_IDS.map((_, i) => `管理者${i + 1}`), ...sortedMembers().map((m) => m.name).filter(Boolean)])];
+  setKids(el, h("div", { class: "dev-inner vk-inner" },
+    h("div", { class: "gl-head" }, h("div", { class: "gl-title" }, "動画編集（管理者だけ）"), h("button", { class: "ql-close gl-close", type: "button", "aria-label": "閉じる", onclick: closeVideoPage }, icon("xmark"))),
+    h("h1", { class: "dv-h1" }, "動画編集"),
+    h("p", { class: "vk-sub" }, `${profileName(S.pid)}・管理者で共有（参加者には見えません）`),
+    h("div", { class: "vk-tabs", role: "tablist", "aria-label": "動画編集の項目" }, VK_TABS.map(([k, l]) => h("button", {
+      type: "button", role: "tab", class: `vk-tab${VK.tab === k ? " on" : ""}`, "aria-selected": String(VK.tab === k), "data-vk-tab": k,
+      onclick: () => { if (VK.tab === k) return; VK.tab = k; paintVideo(true); document.querySelector(".vk-page")?.scrollTo(0, 0); },
+    }, h("span", null, l), badge[k] !== "" ? h("small", null, String(badge[k])) : null))),
+    h("datalist", { id: "vk-names" }, names.map((n) => h("option", { value: n }))),
+    h("div", { class: "vk-body", role: "tabpanel" }, body)));
+  el.scrollTop = y;
+  if (act) {
+    const f = el.querySelector(`[data-vk="${act}"]`);
+    if (f) { f.focus({ preventScroll: true }); if (sel) try { f.setSelectionRange(...sel); } catch {} }
+  }
 }
 
 // ---------------------------------------------------------------- 画面の組み立て
@@ -19180,6 +19600,8 @@ const ADMIN_TABS = [
   { key: "checklist", icon: "list", label: "チェック", view: checklistAdmin, sheet: true },
   { key: "chat", icon: "chat", label: "チャット", view: chatView, sheet: true, mobileTab: true },
   { key: "map", icon: "map", label: "地図", view: mapView, sheet: true },
+  // v114 動画編集：小窓ではなく全画面のページを開く（page）
+  { key: "video", icon: "film", label: "動画編集", view: () => ({ el: h("div"), update() {} }), page: () => openVideoPage(), sheet: true },
   { key: "settings", icon: "gear", label: "設定", view: settingsView, sheet: true },
 ];
 
@@ -19336,6 +19758,7 @@ const DESK_SIDE_KEYS = new Set(["plan", "mission", "points", "money", "videos", 
 let deskSideCurrent = null; // { key, view } | null
 let deskSideOpen = null; // buildDesktopShell が設定する（右の欄に出したら true を返す）
 function openSheet(tab) {
+  if (tab.page) return tab.page();
   if (tab.key === "allocs" && !S.isAdmin && !allocAnyShown()) return toast("部屋割り・車割りは、まだ公開されていません");
   if (deskSideOpen?.(tab)) return;
   const view = tab.view({ withTitle: false });
@@ -19549,7 +19972,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v113"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v114"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;
@@ -19605,6 +20028,7 @@ function render(kinds) {
     if (kinds.has("quiz")) paintQuizLive();
     if (kinds.has("game") || kinds.has("quiz")) paintLiveButtons();
     if (kinds.has("status")) document.querySelectorAll(".status").forEach(paintStatus);
+    if (kinds.has("video") || kinds.has("game")) paintVideo();
     return;
   }
   if (!S.user) {
@@ -19657,6 +20081,7 @@ function render(kinds) {
   paintQuizLive();
   paintGameLive();
   paintLobbyFab();
+  paintVideo();
 }
 
 const $app = document.getElementById("app");
