@@ -2520,7 +2520,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v118"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v119"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -16210,6 +16210,7 @@ function cardAllReady(g) {
   return false;
 }
 function cardTick(g) {
+  if (!g[g.kind]) return; // v119 参加受付中など、まだ盤の状態（g.bj / g.rl / g.dfg）がないときは何もしない
   const now = nowS();
   const timeUp = g.endsAt && now >= g.endsAt + 1000;
   const acted = (key, pre) => g.actors.every((u) => cardAct(g, key, u, pre) != null);
@@ -16560,6 +16561,7 @@ function dfgTable(g, me = null) {
 // 参加者の操作
 GC.step = new Map(); // 大富豪：7渡し・10捨てで、出すカードを決めたあとに選ぶ途中
 function cardMemberBody(g) {
+  if (!g[g.kind]) return [h("p", { class: "cell-sub" }, "準備中…")]; // v119 盤の状態が届く前（参加受付中など）
   if (g.kind === "rl") return rlMemberBody(g);
   const uid = S.user.uid;
   const out = [];
@@ -19460,7 +19462,7 @@ function paintDev() {
 // ふだんは読まず、このページを開いている間だけ購読する。
 //   videoKit/memo … { text, by, byName, at }：共有メモ
 //   ほかの文書   … kind：task（編集の分担）/ shot（撮影リスト）/ link（素材・BGM のリンク）/ scene（名場面メモ）
-const VK = { open: false, tab: "color", keys: null, pc: null, memoAt: 0, form: {}, refs: null,
+const VK = { open: false, view: "hub", tab: "color", keys: null, pc: null, memoAt: 0, form: {}, refs: null, beat: null,
   cols: ["memo", "shot", "time"], wide: false, rs: null };   // v115 PC（幅1100px以上）は3列で並べて見る。列ごとに項目を選べる
 const vkWide = () => window.innerWidth >= 1100;
 const VK_TABS = [["color", "カラー"], ["memo", "メモ・分担"], ["shot", "撮影リスト"], ["link", "素材・BGM"], ["time", "時刻表"], ["telop", "テロップ"]];
@@ -19471,7 +19473,10 @@ const VK_TASK_PRESETS = ["オープニング", "1日目", "2日目", "クイズ�
 const VK_SHOT_PRESETS = ["集合写真（全員）", "出発・移動中", "食事", "宿・部屋の様子", "クイズ・ゲームの決着の瞬間", "景色（引きの画）", "夜の様子", "解散前のひとこと"];
 const VK_URL_RE = /^https?:\/\/[^\s<>"]+$/i;
 const vkItems = (kind) => [...(S.videoKit?.values() ?? [])].filter((x) => x.kind === kind).sort((a, b) => (ts(a.createdAt) || 9e15) - (ts(b.createdAt) || 9e15));
-const vkAdd = (kind, data, msg) => fire(addDoc(C("videoKit"), { kind, ...data, by: S.user.uid, createdAt: serverTimestamp() }), msg);
+const vkMe = () => adminName(S.user?.email);
+const vkAdd = (kind, data, msg) => fire(addDoc(C("videoKit"), { kind, ...data, by: S.user.uid, byName: vkMe(), createdAt: serverTimestamp() }), msg);
+// v119 分担の進み具合・担当・締切を変えたら、だれがいつ変えたかも残す（管理センターの「最近の動き」に出す）
+const vkTaskSet = (x, patch, what) => vkSet(x.id, { ...patch, upBy: vkMe(), upAt: serverTimestamp(), upWhat: what });
 const vkSet = (id, patch) => fire(updateDoc(D("videoKit", id), patch));
 const vkDel = (x, what) => { if (confirm(`「${what}」を消しますか？（ほかの管理者の画面からも消えます）`)) fire(deleteDoc(D("videoKit", x.id)), "消しました"); };
 const vkCopy = (text, msg = "コピーしました") => navigator.clipboard?.writeText(text).then(() => toast(msg), () => toast("コピーできませんでした", true));
@@ -19499,6 +19504,9 @@ function openVideoPage() {
   VK.refs = null;
   if (!S.videoKit) S.videoKit = new Map();
   listen("videoKit", C("videoKit"), (s) => { if (s) S.videoKit = toMap(s); });
+  // v119 いまこのページを開いている管理者（45秒ごとに「開いている」を書き、閉じたら消す）
+  vkBeat(true);
+  VK.beat = setInterval(() => vkBeat(true), 45000);
   VK.keys = (e) => { if (e.key === "Escape" && !document.querySelector(".rp") && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? "")) closeVideoPage(); };
   document.addEventListener("keydown", VK.keys);
   VK.rs = () => { if (vkWide() !== VK.wide) paintVideo(true); };
@@ -19514,6 +19522,8 @@ function closeVideoPage() {
   VK.rs = null;
   if (!VK.open) return;
   VK.open = false;
+  clearInterval(VK.beat); VK.beat = null;
+  vkBeat(false);
   unlisten("videoKit");
   S.videoKit = new Map();
 }
@@ -19580,7 +19590,7 @@ function vkMemoTab() {
     ], "管理者全員で同じメモを見て直せます。動画の方針・使いたい場面・映さないでほしい人（NG）などを書いておきます。参加者には見えません。"),
     group(`編集の分担（${done} / ${tasks.length} 完了）`, [
       ...tasks.map((x) => h("div", { class: `cell vk-row${x.status === "done" ? " done" : ""}` },
-        h("select", { class: "inline-select vk-st", "data-st": x.status ?? "todo", "aria-label": `${x.text}の進み具合`, onchange: (e) => vkSet(x.id, { status: e.target.value }) },
+        h("select", { class: "inline-select vk-st", "data-st": x.status ?? "todo", "aria-label": `${x.text}の進み具合`, onchange: (e) => vkTaskSet(x, { status: e.target.value }, "status") },
           VK_STATUS.map(([v, l]) => h("option", { value: v, selected: (x.status ?? "todo") === v }, l))),
         h("div", { class: "cell-main" }, h("div", { class: "vk-t" }, x.text), h("div", { class: "cell-sub" }, x.who ? `担当：${x.who}` : "担当：未定")),
         h("button", { class: "vk-del", type: "button", "aria-label": `「${x.text}」を消す`, onclick: () => vkDel(x, x.text) }, icon("xmark")))),
@@ -19609,7 +19619,7 @@ function vkShotTab() {
       h("div", { class: "vk-bar" }, h("i", { style: `width:${shots.length ? Math.round((done / shots.length) * 100) : 0}%` })), h("b", null, `${done} / ${shots.length}`), h("span", null, "撮影済み")),
     group("撮りたいもの", [
       ...shots.map((x) => h("label", { class: `cell vk-row vk-shot${x.done ? " done" : ""}` },
-        h("input", { type: "checkbox", class: "vk-check", checked: !!x.done, "aria-label": `${x.text}を撮影済みにする`, onchange: (e) => vkSet(x.id, { done: e.target.checked, doneBy: e.target.checked ? adminName(S.user.email) : null }) }),
+        h("input", { type: "checkbox", class: "vk-check", checked: !!x.done, "aria-label": `${x.text}を撮影済みにする`, onchange: (e) => vkSet(x.id, { done: e.target.checked, doneBy: e.target.checked ? adminName(S.user.email) : null, doneAt: e.target.checked ? serverTimestamp() : null }) }),
         h("div", { class: "cell-main" }, h("div", { class: "vk-t" }, x.text), h("div", { class: "cell-sub" }, [x.who ? `撮る人：${x.who}` : "撮る人：未定", x.done && x.doneBy ? `済みにした人：${x.doneBy}` : ""].filter(Boolean).join("　"))),
         h("button", { class: "vk-del", type: "button", "aria-label": `「${x.text}」を消す`, onclick: (e) => { e.preventDefault(); vkDel(x, x.text); } }, icon("xmark")))),
       shots.length ? null : h("div", { class: "cell" }, h("span", { class: "cell-sub" }, "まだありません。下の見本から足すか、自分で入れてください。")),
@@ -19723,18 +19733,150 @@ function vkTelopTab() {
   ];
 }
 
+
+// ---- v119 管理センター：分担の進み具合・担当者ごとの状況・いま開いている管理者・最近の動きを1画面で見る
+const VK_ONLINE_MS = 120000;
+const vkPresId = () => `pres_${S.user?.uid}`;
+function vkBeat(open) {
+  if (!S.user || !S.isAdmin) return;
+  setDoc(D("videoKit", vkPresId()), { kind: "presence", name: vkMe(), open, at: serverTimestamp() }).catch(() => {});
+}
+const vkSt = (x) => x.status ?? "todo";
+const vkStLabel = (st) => VK_STATUS.find(([v]) => v === st)?.[1] ?? "まだ";
+const vkToday = () => { const d = new Date(nowS()); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const vkDue = (due) => { if (!due) return ""; const [, m, d] = due.split("-").map(Number); return `${m}/${d}`; };
+const vkLate = (x) => vkSt(x) !== "done" && !!x.due && x.due < vkToday();
+function vkAgo(ms) {
+  if (!ms) return "";
+  const m = Math.floor((nowS() - ms) / 60000);
+  return m < 1 ? "いま" : m < 60 ? `${m}分前` : m < 60 * 24 ? `${Math.floor(m / 60)}時間前` : plWhen(ms);
+}
+const vkPct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+// 担当の候補：管理者・参加者・これまでに入れた担当
+const vkNames = () => [...new Set([...ADMIN_IDS.map((_, i) => `管理者${i + 1}`), ...vkItems("task").map((x) => (x.who ?? "").trim()), ...sortedMembers().map((m) => m.name)].filter(Boolean))];
+function vkOnline() {
+  const now = nowS();
+  const xs = [...(S.videoKit?.values() ?? [])].filter((x) => x.kind === "presence" && x.open && (x.id === vkPresId() || now - ts(x.at) < VK_ONLINE_MS));
+  return xs.sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "", "ja"));
+}
+function vkEvents() {
+  const ev = [];
+  const push = (t, who, text, cls) => { if (t) ev.push({ t, who: who || "管理者", text, cls }); };
+  for (const x of vkItems("task")) {
+    if (ts(x.upAt)) push(ts(x.upAt), x.upBy, x.upWhat === "who" ? `「${x.text}」の担当を ${x.who || "未定"} に` : x.upWhat === "due" ? `「${x.text}」の締切を ${x.due ? vkDue(x.due) : "なし"} に` : `「${x.text}」を ${vkStLabel(vkSt(x))} に`, vkSt(x));
+    push(ts(x.createdAt), x.byName, `分担「${x.text}」を追加`, "add");
+  }
+  for (const x of vkItems("shot")) {
+    if (x.done && ts(x.doneAt)) push(ts(x.doneAt), x.doneBy, `「${x.text}」を撮影済みに`, "done");
+    push(ts(x.createdAt), x.byName, `撮影リストに「${x.text}」を追加`, "add");
+  }
+  for (const x of vkItems("link")) push(ts(x.createdAt), x.byName, `${x.cat ?? "素材"}「${x.title || x.url}」を追加`, "add");
+  for (const x of vkItems("scene")) push(ts(x.createdAt), x.byName, `名場面メモ「${x.text}」を追加`, "add");
+  const memo = S.videoKit?.get("memo");
+  if (memo) push(ts(memo.at), memo.byName, "共有メモを更新", "memo");
+  return ev.sort((a, b) => b.t - a.t).slice(0, 12);
+}
+// 担当を選ぶ欄（未定・管理者・これまでの担当・参加者）
+function vkWhoSelect(x) {
+  const cur = (x.who ?? "").trim();
+  const names = vkNames();
+  if (cur && !names.includes(cur)) names.unshift(cur);
+  return h("select", { class: "inline-select vkh-who", "aria-label": `${x.text}の担当`, onchange: (e) => vkTaskSet(x, { who: e.target.value.slice(0, VK_MAX.who) }, "who") },
+    h("option", { value: "", selected: !cur }, "担当：未定"), names.map((n) => h("option", { value: n, selected: n === cur }, n)));
+}
+function vkHub() {
+  const tasks = vkItems("task"), shots = vkItems("shot");
+  const done = tasks.filter((x) => vkSt(x) === "done").length, doing = tasks.filter((x) => vkSt(x) === "doing").length;
+  const sdone = shots.filter((x) => x.done).length;
+  const late = tasks.filter(vkLate), nobody = tasks.filter((x) => vkSt(x) !== "done" && !(x.who ?? "").trim());
+  const go = (tab) => { VK.view = "work"; VK.tab = tab; if (!VK.cols.includes(tab)) VK.cols[0] = tab; paintVideo(true); document.querySelector(".vk-page")?.scrollTo(0, 0); };
+  const tile = (label, value, sub, opt = {}) => h("button", { type: "button", class: `vkh-kpi${opt.warn ? " warn" : ""}${opt.ok ? " ok" : ""}`, onclick: opt.tab ? () => go(opt.tab) : null, "aria-label": `${label}：${value}${sub ?? ""}` },
+    h("span", { class: "vkh-kpi-l" }, label), h("b", null, String(value), sub ? h("small", null, sub) : null),
+    opt.pct != null ? h("span", { class: "vkh-mini" }, h("i", { style: `width:${opt.pct}%` })) : null);
+  const kpis = h("div", { class: "vkh-kpis" },
+    tile("編集の進み具合", `${vkPct(done, tasks.length)}%`, ` ${done}/${tasks.length}`, { pct: vkPct(done, tasks.length), tab: "memo", ok: tasks.length > 0 && done === tasks.length }),
+    tile("作業中", doing, "件", { tab: "memo" }),
+    tile("締切を過ぎた作業", late.length, "件", { warn: late.length > 0, tab: "memo" }),
+    tile("担当が未定", nobody.length, "件", { warn: nobody.length > 0, tab: "memo" }),
+    tile("撮影リスト", `${sdone}/${shots.length}`, " 撮影済み", { pct: vkPct(sdone, shots.length), tab: "shot" }),
+    tile("素材・BGM / 名場面", `${vkItems("link").length} / ${vkItems("scene").length}`, "件", { tab: "link" }));
+  // 進み具合ボード（まだ → 作業中 → 完了）
+  const card = (x) => {
+    const st = vkSt(x), i = VK_STATUS.findIndex(([v]) => v === st);
+    const due = vkField(`due-${x.id}`, { type: "date", class: "plain vkh-due", value: x.due ?? "", "aria-label": `${x.text}の締切` });
+    due.addEventListener("change", () => { vkTaskSet(x, { due: due.value || null }, "due"); vkTake(`due-${x.id}`); });
+    return h("div", { class: `vkh-card st-${st}${vkLate(x) ? " late" : ""}`, "data-task": x.id },
+      h("div", { class: "vkh-card-t" }, x.text),
+      h("div", { class: "vkh-card-meta" }, vkWhoSelect(x), due),
+      vkLate(x) ? h("div", { class: "vkh-late" }, `締切（${vkDue(x.due)}）を過ぎています`) : null,
+      x.upBy && ts(x.upAt) ? h("div", { class: "vkh-up" }, `${x.upBy}・${vkAgo(ts(x.upAt))}`) : null,
+      h("div", { class: "vkh-move" },
+        i > 0 ? h("button", { type: "button", class: "btn-small ghost", onclick: () => vkTaskSet(x, { status: VK_STATUS[i - 1][0] }, "status") }, `← ${VK_STATUS[i - 1][1]}`) : h("span"),
+        i < VK_STATUS.length - 1 ? h("button", { type: "button", class: "btn-small", onclick: () => vkTaskSet(x, { status: VK_STATUS[i + 1][0] }, "status") }, `${VK_STATUS[i + 1][1]} →`) : h("span")));
+  };
+  const lane = ([v, l]) => { const xs = tasks.filter((x) => vkSt(x) === v); return h("section", { class: `vkh-lane st-${v}`, "aria-label": `${l}（${xs.length}件）` },
+    h("div", { class: "vkh-lane-h" }, h("span", { class: "vkh-dot" }), l, h("small", null, `${xs.length}`)),
+    xs.length ? xs.map(card) : h("div", { class: "vkh-empty" }, v === "todo" ? "なし" : v === "doing" ? "作業中の分担はありません" : "まだありません")); };
+  const text = vkField("hub-text", { type: "text", class: "plain", maxlength: String(VK_MAX.text), placeholder: "分担を足す（例：2日目・海）", "aria-label": "分担する作業" });
+  const who = vkField("hub-who", { type: "text", class: "plain", maxlength: String(VK_MAX.who), placeholder: "担当", list: "vk-names", "aria-label": "担当" });
+  const due = vkField("hub-due", { type: "date", class: "plain", "aria-label": "締切" });
+  const add = h("form", { class: "vkh-add", onsubmit: (e) => {
+    e.preventDefault();
+    const t = (VK.form["hub-text"] ?? "").trim();
+    if (!t) return toast("作業の名前を入れてください", true);
+    vkAdd("task", { text: t.slice(0, VK_MAX.text), who: (VK.form["hub-who"] ?? "").trim().slice(0, VK_MAX.who), status: "todo", due: VK.form["hub-due"] || null }, `「${t}」を足しました`);
+    vkTake("hub-text", "hub-due"); paintVideo(true);
+  } }, text, who, due, h("button", { class: "btn-small", type: "submit" }, icon("plus"), "追加"));
+  const board = h("div", { class: "vkh-panel vkh-board-wrap" },
+    h("h2", { class: "vkh-h" }, "進み具合ボード", h("small", null, "ボタンで次の段階へ。担当と締切もここで変えられます")),
+    add,
+    tasks.length ? h("div", { class: "vkh-board" }, VK_STATUS.map(lane))
+      : h("div", { class: "vkh-empty big" }, "まだ分担がありません。上の欄から足すか、「作業ページ」の「メモ・分担」にある見本から足してください。"));
+  // 担当者ごと
+  const people = new Map();
+  for (const x of tasks) { const k = (x.who ?? "").trim() || ""; if (!people.has(k)) people.set(k, []); people.get(k).push(x); }
+  const order = [...people.keys()].sort((a, b) => (a === "") - (b === "") || a.localeCompare(b, "ja"));
+  const online = vkOnline();
+  const onNames = new Set(online.map((x) => x.name));
+  const person = (k) => {
+    const xs = people.get(k), d = xs.filter((x) => vkSt(x) === "done").length, g = xs.filter((x) => vkSt(x) === "doing").length;
+    const rest = xs.filter((x) => vkSt(x) !== "done");
+    return h("div", { class: `vkh-person${k ? "" : " none"}` },
+      h("div", { class: "vkh-person-h" }, h("span", { class: `vkh-av${onNames.has(k) ? " on" : ""}` }, k ? k.slice(-1) : "?"),
+        h("div", { class: "vkh-person-n" }, h("b", null, k || "担当が未定"), h("span", null, `完了 ${d} ・ 作業中 ${g} ・ まだ ${xs.length - d - g}`)),
+        h("span", { class: "vkh-person-p" }, `${vkPct(d, xs.length)}%`)),
+      h("span", { class: "vkh-mini" }, h("i", { style: `width:${vkPct(d, xs.length)}%` })),
+      rest.length ? h("ul", { class: "vkh-person-l" }, rest.map((x) => h("li", { class: `st-${vkSt(x)}${vkLate(x) ? " late" : ""}` }, h("span", { class: "vkh-dot" }), h("span", { class: "vkh-person-t" }, x.text), x.due ? h("small", null, vkDue(x.due)) : null)))
+        : h("div", { class: "vkh-allok" }, "すべて完了"));
+  };
+  const memo = S.videoKit?.get("memo");
+  const ev = vkEvents();
+  const side = h("div", { class: "vkh-side" },
+    h("div", { class: "vkh-panel" }, h("h2", { class: "vkh-h" }, "いま開いている管理者", h("small", null, `${online.length}人`)),
+      h("div", { class: "vkh-online" }, online.length ? online.map((x) => h("span", { class: `vkh-chip${x.id === vkPresId() ? " me" : ""}` }, h("i"), x.name ?? "管理者", x.id === vkPresId() ? "（自分）" : "")) : h("span", { class: "cell-sub" }, "いません"))),
+    h("div", { class: "vkh-panel" }, h("h2", { class: "vkh-h" }, "担当者ごと"), order.length ? h("div", { class: "vkh-people" }, order.map(person)) : h("div", { class: "vkh-empty" }, "分担を足すと、担当者ごとの進み具合が出ます")),
+    h("div", { class: "vkh-panel" }, h("h2", { class: "vkh-h" }, "最近の動き"),
+      ev.length ? h("ol", { class: "vkh-feed" }, ev.map((e) => h("li", { class: `k-${e.cls} st-${e.cls}` }, h("span", { class: "vkh-dot" }), h("div", null, h("b", null, e.who), " ", e.text, h("small", null, vkAgo(e.t))))))
+        : h("div", { class: "vkh-empty" }, "まだ動きはありません")),
+    h("div", { class: "vkh-panel" }, h("h2", { class: "vkh-h" }, "共有メモ", h("button", { type: "button", class: "btn-small ghost", onclick: () => go("memo") }, "開く")),
+      memo?.text ? h("div", { class: "vkh-memo" }, memo.text.split("\n").slice(0, 6).join("\n")) : h("div", { class: "vkh-empty" }, "まだ書かれていません"),
+      memo?.at ? h("div", { class: "vkh-up" }, `${memo.byName ?? "管理者"}・${vkAgo(ts(memo.at))}`) : null));
+  return h("div", { class: "vkh" }, kpis, h("div", { class: "vkh-grid" }, board, side));
+}
+
 function paintVideo(force = false) {
   const el = document.querySelector(".vk-page");
   if (!el || !VK.open) return;
   // 中身が変わっていなければ描き直さない（ゲームの進行のたびに描き直すと、開いているプルダウンが閉じるため）
   const wide = vkWide();
-  const refs = [S.videoKit, S.playLogs, S.plans, S.members, S.pcolors, S.config, VK.tab, !!S.meta.videoKit, wide, VK.cols.join()];
+  const refs = [S.videoKit, S.playLogs, S.plans, S.members, S.pcolors, S.config, VK.tab, !!S.meta.videoKit, wide, VK.cols.join(), VK.view];
   if (!force && VK.refs && refs.every((x, i) => x === VK.refs[i])) return;
   VK.refs = refs;
   const act = document.activeElement?.dataset?.vk;
   const sel = act && typeof document.activeElement.selectionStart === "number" ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   const y = el.scrollTop;
   const ys = [...el.querySelectorAll(".vk-col-body")].map((b) => b.scrollTop);
+  const hubY = el.querySelector(".vkh-scroll")?.scrollTop ?? null;
   VK.wide = wide;
   const shots = vkItems("shot"), tasks = vkItems("task");
   const badge = {
@@ -19760,25 +19902,33 @@ function paintVideo(force = false) {
     paintVideo(true);
     const b = document.querySelectorAll(".vk-col-body")[i]; if (b) b.scrollTop = 0;
   };
-  const main = wide
+  const main = wide && VK.view !== "hub"
     ? h("div", { class: "vk-cols" }, VK.cols.map((t, i) => h("section", { class: "vk-col", "aria-label": `${i + 1}列目：${VK_TABS.find(([x]) => x === t)[1]}` },
         h("div", { class: "vk-tabs vk-ctabs", role: "tablist", "aria-label": `${i + 1}列目に出す項目` },
           VK_TABS.map(([k]) => tabIn(k, t === k, { "data-vk-col": String(i), "data-vk-tab": k, onclick: () => pick(i, k) }))),
         h("div", { class: "vk-body vk-col-body", role: "tabpanel" }, bodyOf(t)))))
     : null;
-  const names = [...new Set([...ADMIN_IDS.map((_, i) => `管理者${i + 1}`), ...sortedMembers().map((m) => m.name).filter(Boolean)])];
+  const names = vkNames();
+  const hub = VK.view === "hub";
+  // v119 管理センター（全体を一目で）と作業ページ（今までの項目別の画面）を切り替える
+  const viewBtn = (v, label) => h("button", { type: "button", class: `vk-vbtn${VK.view === v ? " on" : ""}`, "aria-pressed": String(VK.view === v), "data-vk-view": v,
+    onclick: () => { if (VK.view === v) return; VK.view = v; paintVideo(true); document.querySelector(".vk-page")?.scrollTo(0, 0); } }, label);
+  const views = h("div", { class: "vk-views", role: "group", "aria-label": "表示の切り替え" }, viewBtn("hub", "管理センター"), viewBtn("work", "作業ページ"));
   setKids(el, h("div", { class: "dev-inner vk-inner" },
     h("div", { class: "gl-head" }, h("div", { class: "gl-title" }, "動画編集（管理者だけ）"), h("button", { class: "ql-close gl-close", type: "button", "aria-label": "閉じる", onclick: closeVideoPage }, icon("xmark"))),
     h("h1", { class: "dv-h1" }, "動画編集"),
     h("p", { class: "vk-sub" }, `${profileName(S.pid)}・管理者で共有（参加者には見えません）`),
-    wide ? null : h("div", { class: "vk-tabs", role: "tablist", "aria-label": "動画編集の項目" }, VK_TABS.map(([k]) => tabIn(k, VK.tab === k, {
+    views,
+    hub ? h("div", { class: "vkh-scroll" }, loading ? h("p", { class: "cell-sub vk-lead" }, "読み込んでいます…") : vkHub()) : null,
+    hub || wide ? null : h("div", { class: "vk-tabs", role: "tablist", "aria-label": "動画編集の項目" }, VK_TABS.map(([k]) => tabIn(k, VK.tab === k, {
       "data-vk-tab": k, onclick: () => { if (VK.tab === k) return; VK.tab = k; paintVideo(true); document.querySelector(".vk-page")?.scrollTo(0, 0); },
     }))),
     h("datalist", { id: "vk-names" }, names.map((n) => h("option", { value: n }))),
-    wide ? main : h("div", { class: "vk-body", role: "tabpanel" }, bodyOf(VK.tab))));
+    hub ? null : wide ? main : h("div", { class: "vk-body", role: "tabpanel" }, bodyOf(VK.tab))));
   el.firstChild?.classList.toggle("wide", wide);
   el.scrollTop = y;
   el.querySelectorAll(".vk-col-body").forEach((b, i) => { if (ys[i]) b.scrollTop = ys[i]; });
+  if (hubY != null) { const sc = el.querySelector(".vkh-scroll"); if (sc) sc.scrollTop = hubY; }
   if (act) {
     const f = el.querySelector(`[data-vk="${act}"]`);
     if (f) { f.focus({ preventScroll: true }); if (sel) try { f.setSelectionRange(...sel); } catch {} }
@@ -20272,7 +20422,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v118"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v119"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;
