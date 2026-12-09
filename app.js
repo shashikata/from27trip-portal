@@ -2520,7 +2520,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v119"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v119b"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -5482,13 +5482,53 @@ const seqLen = (q) => (q.type === "order" ? (q.choices ?? []).length : Math.max(
 const CHOICE_COLORS = ["#FF3B30", "#007AFF", "#FF9500", "#34C759"];
 const CHOICE_MARKS = ["A", "B", "C", "D"];
 
+// v118 購読の通り道（watch）が古い時点のまま固まり、サーバーの進行状態が届かないことがある（同じ通り道を通る getDoc も古い内容を返す）。
+// 通り道を通らないトランザクションの読み込みでサーバーに直接確かめ、手元と違えばその内容を使って、通信をつなぎ直す（固まった通り道を作り直す）。
+// v119 管理者の「準備中…」だけでなく、参加者の端末でも使う（次の問題に進んでも参加者の画面が変わらないことがあった）
+function liveVerify() {
+  if (QZ.waitFetch || !S.user) return Promise.resolve();
+  QZ.waitFetch = true; QZ.liveChk = Date.now();
+  return runTransaction(db, (tx) => tx.get(liveRef())).then(async (d) => {
+    if (!d.exists()) return; // まだ本当にサーバーに無い（書き込みが届くのを待つ）
+    const v = d.data({ serverTimestamps: "estimate" });
+    if (S.live && S.live.seq === v.seq && S.live.phase === v.phase && (S.live.readGo ?? null) === (v.readGo ?? null) && (S.live.turn?.seq ?? null) === (v.turn?.seq ?? null)) return; // 購読と同じ内容（通り道は固まっていない）
+    if (S.live && (v.seq ?? 0) < (S.live.seq ?? 0)) return; // 手元のほうが新しい（届いたばかり）
+    QZ.liveFixes = (QZ.liveFixes ?? 0) + 1;
+    applyLive(v);
+    // 送信待ちの書き込みは、つなぎ直しても消えずに送られる
+    if (Date.now() - (QZ.netReset ?? 0) > 15000) { QZ.netReset = Date.now(); await disableNetwork(db); await enableNetwork(db); }
+    else { unlisten("live"); listenLiveQuiz(); }
+  }).catch(() => {}).finally(() => { QZ.waitFetch = false; });
+}
+// v119 クイズの進行中、15秒以上なにも届かないときと、画面に戻ったとき・電波が戻ったときに、サーバーと食い違っていないか確かめる
+// （進行中だけ。1人あたり多くて15秒に1回の読み込み。クイズをしていない間は、画面に戻ったときだけ）
+const LIVE_IDLE_MS = 15000;
+function liveWatch(force) {
+  if (!S.user || document.hidden) return;
+  const active = S.live && S.live.phase !== "off";
+  if (force) { if (Date.now() - (QZ.liveChk ?? 0) > 3000) liveVerify(); return; }
+  if (active && Date.now() - (QZ.liveAt ?? 0) > LIVE_IDLE_MS && Date.now() - (QZ.liveChk ?? 0) > LIVE_IDLE_MS) liveVerify();
+}
+setInterval(() => liveWatch(false), 5000);
+if (USE_EMULATOR) window.__QZ = QZ; // テスト用
+document.addEventListener("visibilitychange", () => { if (!document.hidden) liveWatch(true); });
+window.addEventListener("online", () => setTimeout(() => liveWatch(true), 1500));
+window.addEventListener("focus", () => liveWatch(true));
+
 function listenLiveQuiz() {
   listen("live", D("live", "quiz"), (s) => {
+    if (USE_EMULATOR && QZ.testFreeze) return; // テスト用：届かない状態をまねる
+    QZ.liveAt = Date.now();
     // v118 通信のつなぎ直しの瞬間などに、端末の控えから手元より古い内容（「なし」や前の出題）が届いても、持っている進行状態は消さない
     // （進行状態の文書は消さず、終わりは phase: "off" で表すので、控えの「なし」が正しいことはない）
     if (s?.metadata.fromCache && !s.metadata.hasPendingWrites && S.live && (!s.exists() || (s.data().seq ?? 0) < (S.live.seq ?? 0))) return;
+    applyLive(s?.exists() ? s.data({ serverTimestamps: "estimate" }) : null);
+  });
+}
+// 進行状態を受け取ったときの処理（購読から・サーバーへの直接の確認から）
+function applyLive(v) {
     const prev = S.live;
-    S.live = s?.exists() ? s.data({ serverTimestamps: "estimate" }) : null;
+    S.live = v;
     const L = S.live;
     // 出題（解答受付の開始）を受け取った瞬間を記録する（反応時間の起点。全体の再描画を待たずにここで測る）
     const qKey = L?.phase === "question" ? `${L.seq}:q:${L.readGo}` : null;
@@ -5509,7 +5549,6 @@ function listenLiveQuiz() {
     if (L && prev && L.phase !== prev.phase) QZ.hidden = false;
     syncQuizAnswers();
     paintQuizLive();
-  });
 }
 
 // 進行中のクイズの解答をすべて購読する（1クイズ分なので数百件程度）
@@ -6230,6 +6269,8 @@ function quizManager({ withTitle = true } = {}) {
   let editing = null;
   let draft = null;
   let dirty = false;
+  // v119 問題・区切りの開閉（アコーディオン）。下書きの問題・区切りそのものに印を付けるので、並べ替えても付いてくる
+  let qOpen = new WeakSet(), sFold = new WeakSet();
   const list = h("div");
   const editor = h("div");
   const el = h("div", null, withTitle ? largeTitle("クイズ") : null, list, editor);
@@ -6261,6 +6302,11 @@ function quizManager({ withTitle = true } = {}) {
     draft = JSON.parse(JSON.stringify({ title: qz.title, answerers: qz.answerers ?? null, questions: qz.questions ?? [], sessions: quizSessions(qz), sabo: saboCfg(qz), bet: betCfg(qz), auto: quizAutoCfg(qz), watch: !!qz.watch, noLog: !!qz.noLog }));
     // 区切りが無い問題は最初の区切りへ
     draft.questions.forEach((q) => { if (!draft.sessions.some((x) => x.id === q.session)) q.session = draft.sessions[0].id; });
+    // 開いた直後は問題を閉じておく（1問だけのときは開く）
+    qOpen = new WeakSet(); sFold = new WeakSet();
+    // 前回「すべて開く」を押した端末では、開いた状態から始める（「すべて閉じる」で元に戻る）
+    let openAll = false; try { openAll = localStorage.getItem("qeditOpenAll") === "1"; } catch {}
+    if (openAll || draft.questions.length <= 1) draft.questions.forEach((q) => qOpen.add(q));
     paintEditor();
   }
   const touch = () => { dirty = true; editor.classList.add("dirty"); };
@@ -6359,8 +6405,14 @@ function quizManager({ withTitle = true } = {}) {
       });
       sessWhoPainters.push(paintSP);
       paintSP();
+      const folded = sFold.has(sx);
+      const sFoldBtn = h("button", { type: "button", class: "fold-btn s-fold", "aria-expanded": String(!folded), "aria-label": folded ? "区切りを開く" : "区切りを閉じる",
+        onclick: () => { if (folded) sFold.delete(sx); else sFold.add(sx); paintQuestions(); } },
+        h("span", { class: "fold-chev", "aria-hidden": "true" }, "›"));
+      const sCount = h("small", { class: "s-count" }, `${qs.length}問`);
+      if (folded) return h("section", { class: "session-block folded" }, h("div", { class: "session-head" }, sFoldBtn, name, sCount));
       return h("section", { class: "session-block" },
-        h("div", { class: "session-head" }, name,
+        h("div", { class: "session-head" }, sFoldBtn, name, sCount,
           d.sessions.length > 1 ? h("button", { class: "text-btn destructive", onclick: () => {
             if (!confirm(`「${sx.name}」を削除しますか？中の問題は1つ前の区切りに移ります。`)) return;
             const to = d.sessions[k - 1] ?? d.sessions[k + 1];
@@ -6375,8 +6427,8 @@ function quizManager({ withTitle = true } = {}) {
         d.sabo.on ? h("div", { class: "cell-sub q-hint" }, "この区切りの中での回数です。0 にするとこの区切りでは使えません。") : null,
         qs.length ? qs.map(([q, i]) => questionEditor(q, i)) : h("div", { class: "cell-sub q-hint" }, "まだ問題がありません"),
         h("div", { class: "quiz-add" }, Object.entries(QTYPE).map(([type, label]) =>
-          h("button", { class: "pill", onclick: () => { d.questions.push({ ...newQuestion(type), session: sx.id }); normalize(); touch(); paintQuestions(); } }, icon("plus"), `${label}の問題`)),
-          h("button", { class: "pill", onclick: () => { d.questions.push({ ...newQuestion("buzz"), input: "kana", kana: "", kanaN: 6, kanaSec: 3, session: sx.id }); normalize(); touch(); paintQuestions(); } }, icon("plus"), "みんはや式（1文字ずつ）の問題")));
+          h("button", { class: "pill", onclick: () => { const nq = { ...newQuestion(type), session: sx.id }; qOpen.add(nq); d.questions.push(nq); normalize(); touch(); paintQuestions(); } }, icon("plus"), `${label}の問題`)),
+          h("button", { class: "pill", onclick: () => { const nq = { ...newQuestion("buzz"), input: "kana", kana: "", kanaN: 6, kanaSec: 3, session: sx.id }; qOpen.add(nq); d.questions.push(nq); normalize(); touch(); paintQuestions(); } }, icon("plus"), "みんはや式（1文字ずつ）の問題")));
     }
     let sessWhoPainters = [];
     const paintSessWho = () => sessWhoPainters.forEach((f) => f());
@@ -6414,13 +6466,38 @@ function quizManager({ withTitle = true } = {}) {
       sessNav.hidden = d.sessions.length < 2;
       setKids(sessNav, h("span", { class: "sess-nav-label" }, "区切りへ"), d.sessions.map((sx, k) => {
         const n = d.questions.filter((q) => q.session === sx.id).length;
-        return h("button", { class: "pill sess-jump", onclick: () => { placeSessNav(); requestAnimationFrame(() => jumpToBlock(blocks[k])); } },
+        return h("button", { class: "pill sess-jump", onclick: () => { if (sFold.has(sx)) { sFold.delete(sx); paintQuestions(); } placeSessNav(); requestAnimationFrame(() => jumpToBlock(navBlocks[k])); } },
           `${sx.name || `区切り${k + 1}`}`, h("small", null, ` ${n}問`));
       }));
     };
-    const paintQuestions = () => { sessWhoPainters = []; const blocks = d.sessions.map((sx, k) => sessionEditor(sx, k)); paintSessNav(blocks); return setKids(qList, blocks,
+    const foldAll = (open) => { try { localStorage.setItem("qeditOpenAll", open ? "1" : "0"); } catch {} d.questions.forEach((q) => (open ? qOpen.add(q) : qOpen.delete(q))); if (open) d.sessions.forEach((sx) => sFold.delete(sx)); paintQuestions(); };
+    const paintQuestions = () => { sessWhoPainters = []; const blocks = d.sessions.map((sx, k) => sessionEditor(sx, k)); paintSessNav(blocks); return setKids(qList,
+      d.questions.length > 1 ? h("div", { class: "q-fold-all" }, h("span", { class: "cell-sub" }, `全${d.questions.length}問`),
+        h("button", { type: "button", class: "text-btn", onclick: () => foldAll(true) }, "すべて開く"),
+        h("button", { type: "button", class: "text-btn", onclick: () => foldAll(false) }, "すべて閉じる")) : null,
+      blocks,
       h("button", { class: "btn-small ghost add-session", onclick: () => { d.sessions.push(newSession(d.sessions.length)); touch(); paintQuestions(); } }, icon("plus"), "区切りを追加（B問題…）")); };
     function questionEditor(q, i) {
+      const move = (dir) => {
+        const j = i + dir;
+        if (j < 0 || j >= d.questions.length || d.questions[j].session !== q.session) return;
+        [d.questions[i], d.questions[j]] = [d.questions[j], d.questions[i]];
+        touch(); paintQuestions();
+      };
+      const open = qOpen.has(q);
+      const tLabel = QTYPE_MENU.find(([v]) => v === (isKanaQ(q) ? "kana" : q.type))?.[1]?.replace(/（.*$/, "") ?? "";
+      const qText = String(q.text ?? "").replace(/\s+/g, " ").trim();
+      const head = h("div", { class: "q-head" },
+        h("button", { type: "button", class: "fold-btn q-fold", "aria-expanded": String(open), "aria-label": `第${i + 1}問を${open ? "閉じる" : "開く"}`,
+          onclick: () => { if (open) qOpen.delete(q); else qOpen.add(q); paintQuestions(); } },
+          h("span", { class: "fold-chev", "aria-hidden": "true" }, "›"), h("b", null, `第${i + 1}問`), h("span", { class: "q-fold-type" }, tLabel),
+          open ? null : h("span", { class: `q-fold-text${qText ? "" : " warn"}` }, qText || "問題文が空です"),
+          open ? null : h("span", { class: "q-fold-meta" }, [`${q.points ?? 10}点`, q.time ? `${q.time}秒` : null, q.image ? "画像" : null].filter(Boolean).join("・"))),
+        h("div", { class: "q-tools" },
+          h("button", { class: "icon-btn", title: "上へ", "aria-label": "上へ", onclick: () => move(-1) }, "↑"),
+          h("button", { class: "icon-btn", title: "下へ", "aria-label": "下へ", onclick: () => move(1) }, "↓"),
+          h("button", { class: "text-btn destructive", onclick: () => { if (!open && !confirm(`第${i + 1}問「${qText.slice(0, 20)}」を削除しますか？`)) return; d.questions.splice(i, 1); touch(); paintQuestions(); } }, "削除")));
+      if (!open) return h("article", { class: "card q-edit folded" }, head);
       // 種類が7つあり、横並びのボタンではスマホの幅に入らないので選ぶ欄にする
       const type = h("select", { class: "inline-select q-type", "aria-label": "問題の種類" }, QTYPE_MENU.map(([value, label]) => h("option", { value }, label)));
       type.value = isKanaQ(q) ? "kana" : q.type;
@@ -6584,19 +6661,8 @@ function quizManager({ withTitle = true } = {}) {
           body = h("div", { class: "group-body" }, rows);
         } else body = h("div", { class: "group-body" }, field("正解", ans));
       }
-      const move = (dir) => {
-        const j = i + dir;
-        if (j < 0 || j >= d.questions.length || d.questions[j].session !== q.session) return;
-        [d.questions[i], d.questions[j]] = [d.questions[j], d.questions[i]];
-        touch(); paintQuestions();
-      };
       return h("article", { class: "card q-edit" },
-        h("div", { class: "q-head" },
-          h("b", null, `第${i + 1}問`),
-          h("div", { class: "q-tools" },
-            h("button", { class: "icon-btn", title: "上へ", onclick: () => move(-1) }, "↑"),
-            h("button", { class: "icon-btn", title: "下へ", onclick: () => move(1) }, "↓"),
-            h("button", { class: "text-btn destructive", onclick: () => { d.questions.splice(i, 1); touch(); paintQuestions(); } }, "削除"))),
+        head,
         h("div", { class: "group-body" }, field("問題の種類", type)), text, imgRow, body,
         h("div", { class: "group-body q-nums" },
           d.sessions.length > 1 ? field("区切り", (() => {
@@ -6846,19 +6912,7 @@ function paintPresenter(full = true) {
     // （同じ通り道を通る getDoc / getDocFromServer も古い内容を返す）。3秒待っても届かないときは、通り道を通らない
     // トランザクションの読み込みでサーバーに直接確かめ、手元と違えばその内容を使って、通信をつなぎ直す（固まった通り道を作り直す）。
     // また、ほかに描き直すきっかけがなくても待ち続けないよう、待っている間は1秒ごとに見直す
-    if (!L && Date.now() - (QZ.waitSince ?? 0) > 3000 && !QZ.waitFetch) {
-      QZ.waitFetch = true;
-      runTransaction(db, (tx) => tx.get(liveRef())).then(async (d) => {
-        if (!d.exists()) return; // まだ本当にサーバーに無い（書き込みが届くのを待つ）
-        const v = d.data({ serverTimestamps: "estimate" });
-        if (S.live && S.live.seq === v.seq && S.live.phase === v.phase) return; // 購読と同じ内容（通り道は固まっていない）
-        S.live = v;
-        syncQuizAnswers(); paintQuizLive();
-        // 送信待ちの書き込みは、つなぎ直しても消えずに送られる
-        if (Date.now() - (QZ.netReset ?? 0) > 15000) { QZ.netReset = Date.now(); await disableNetwork(db); await enableNetwork(db); }
-        else { unlisten("live"); listenLiveQuiz(); }
-      }).catch(() => {}).finally(() => { QZ.waitFetch = false; QZ.waitSince = Date.now(); });
-    }
+    if (!L && Date.now() - (QZ.waitSince ?? 0) > 3000 && !QZ.waitFetch) liveVerify().finally(() => { QZ.waitSince = Date.now(); });
     if (!QZ.waitTimer) QZ.waitTimer = setTimeout(() => { QZ.waitTimer = null; if (QZ.presenter?.dataset.state === "wait") paintQuizLive(); }, 1000);
     P.dataset.state = "wait";
     P.replaceChildren(h("div", { class: "pr-lobby" }, h("div", { class: "pr-sub" }, "準備中…"),
@@ -20422,7 +20476,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v119"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v119b"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;

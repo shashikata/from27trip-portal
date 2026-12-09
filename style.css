@@ -5156,3 +5156,32 @@ body:has(> .lobby-fab.up) .shell.single .page { padding-bottom: calc(290px + env
   .vk-inner.wide > .vkh-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; }
   .vkh-grid { grid-template-columns: minmax(0, 2.1fr) minmax(300px, 1fr); align-items: start; }
 }
+
+/* v119 クイズ編集：問題・区切りのアコーディオン */
+.q-fold-all { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; justify-content: flex-end; margin: 0 0 8px; }
+.q-fold-all .cell-sub { margin-right: auto; }
+.fold-btn { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 44px; padding: 4px 6px 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.fold-chev { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--fill); font-size: 16px; font-weight: 800; line-height: 1; transition: transform .2s; }
+.fold-btn[aria-expanded="true"] .fold-chev { transform: rotate(90deg); }
+.q-head { gap: 8px; }
+.q-fold { flex: 1 1 auto; flex-wrap: wrap; row-gap: 2px; }
+.q-fold b { flex: none; }
+.q-fold-type { flex: none; padding: 2px 8px; border-radius: 999px; background: var(--fill); font-size: 12px; font-weight: 700; color: var(--label-2); }
+.q-fold-text { flex: 1 1 100%; min-width: 0; padding-left: 30px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; color: var(--label); }
+.q-fold-text.warn { color: var(--red); font-weight: 700; }
+.q-fold-meta { flex: 1 1 100%; padding-left: 30px; font-size: 12px; color: var(--label-2); }
+.q-head .q-tools { flex: none; display: flex; align-items: center; gap: 2px; }
+.q-edit.folded { padding-top: 6px; padding-bottom: 6px; margin-bottom: 8px; }
+.s-fold { flex: none; padding-right: 0; }
+.s-count { flex: none; font-size: 12px; font-weight: 700; color: var(--label-2); white-space: nowrap; }
+.session-head .session-name { flex: 1 1 auto; min-width: 0; }
+.session-block.folded { padding-bottom: 4px; }
+/* 閉じた行：↑↓削除は1行目の右に重ねて置き、問題文は2行目を横いっぱいに使う */
+@media (max-width: 760px) {
+  .q-edit.folded .q-head { position: relative; display: block; }
+  .q-edit.folded .q-fold { width: 100%; padding-right: 0; }
+  .q-edit.folded .q-fold > b, .q-edit.folded .q-fold-type { position: relative; z-index: 0; }
+  .q-edit.folded .q-head .q-tools { position: absolute; top: 0; right: 0; height: 44px; }
+  .q-edit.folded .q-fold-text { padding-right: 4px; }
+}
+@media (min-width: 761px) { .q-fold-text { flex: 1 1 200px; padding-left: 0; } .q-fold-meta { flex: none; padding-left: 0; } }
