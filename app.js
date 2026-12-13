@@ -2523,7 +2523,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v120"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v120b"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -20082,9 +20082,13 @@ const FB_MAX_PTS = 600;      // 1本の線の点の数の上限（超えたら�
 const FB_MAX_STROKES = 3000; // 1つのボードの線の上限（開くたびに全部読むので）
 const FB_COLORS = [["#1c1c1e", "黒"], ["#ff3b30", "赤"], ["#007aff", "青"], ["#34c759", "緑"], ["#ff9500", "オレンジ"], ["#af52de", "紫"]];
 const FB_WIDTHS = [[5, "細い"], [11, "ふつう"], [24, "太い"]];
-const FB = { open: false, boardId: null, subId: null, color: "#1c1c1e", w: 11, eraser: false, boards: new Map(), strokes: new Map(), loaded: false, draft: null, pid: null, el: null, cv: null, raf: 0 };
+const FB_FONT = { 5: 30, 11: 46, 24: 72 }; // v120b 文字の大きさ（太さのボタンの3段に合わせる。ボードの幅1000に対して）
+const FB_TEXT_MAX = 200;
+const FB_FONT_FAMILY = '"Hiragino Sans", "Noto Sans JP", "Yu Gothic", "Meiryo", system-ui, sans-serif';
+const FB = { open: false, boardId: null, subId: null, color: "#1c1c1e", w: 11, eraser: false, text: false, boards: new Map(), strokes: new Map(), loaded: false, draft: null, pid: null, el: null, cv: null, raf: 0 };
 try { const p = JSON.parse(localStorage.getItem("fbPen") || "null"); if (p && FB_COLORS.some(([c]) => c === p.c)) FB.color = p.c; if (p && FB_WIDTHS.some(([w]) => w === p.w)) FB.w = p.w; } catch {}
 if (USE_EMULATOR) window.__FB = FB; // テスト用
+window.addEventListener("popstate", () => { if (FB.open && !history.state?.fb) closeFreePage(true); });
 const fbSavePen = () => { try { localStorage.setItem("fbPen", JSON.stringify({ c: FB.color, w: FB.w })); } catch {} };
 const fbBoards = () => [...FB.boards.values()].sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id));
 const fbAt = (x) => x.at?.toMillis?.() ?? Number.MAX_SAFE_INTEGER; // 送信中で時刻がまだない線は最後に描く
@@ -20092,8 +20096,11 @@ const fbStrokes = () => [...FB.strokes.values()].sort((a, b) => fbAt(a) - fbAt(b
 const fbMine = () => fbStrokes().filter((s) => s.uid === S.user?.uid);
 
 function openFreePage() {
+  if (FB.open && FB.el?.isConnected) return; // もう開いている
   closeFreePage();
   FB.open = true;
+  // v120b スマホの「戻る」（Android の戻るボタン・iPhone の端からのスワイプ）で、アプリを離れずに自由帳だけ閉じる
+  try { if (!history.state?.fb) history.pushState({ ...(history.state || {}), fb: 1 }, ""); } catch {}
   FB.el = h("div", { class: "fb-page", role: "dialog", "aria-modal": "true", "aria-label": "自由帳" });
   document.body.append(FB.el);
   FB.head = h("div", { class: "fb-head" });
@@ -20118,16 +20125,17 @@ function openFreePage() {
   fbPaintBar();
   FB.el.querySelector(".fb-close")?.focus();
 }
-function closeFreePage() {
+function closeFreePage(fromPop = false) {
   document.querySelector(".fb-page")?.remove();
   if (FB.keys) document.removeEventListener("keydown", FB.keys);
   FB.keys = null;
   FB.ro?.disconnect(); FB.ro = null;
   if (!FB.open) return;
   FB.open = false;
+  if (fromPop !== true && history.state?.fb) { try { history.back(); } catch {} } // 開いたときに足した履歴を戻す
   unlisten("freeBoards"); unlisten("freeStrokes");
   cancelAnimationFrame(FB.raf);
-  Object.assign(FB, { boardId: null, subId: null, boards: new Map(), strokes: new Map(), loaded: false, boardsLoaded: false, draft: null, pid: null, el: null, cv: null });
+  Object.assign(FB, { textBox: null, text: false, boardId: null, subId: null, boards: new Map(), strokes: new Map(), loaded: false, boardsLoaded: false, draft: null, pid: null, el: null, cv: null });
 }
 // 見るボードを決める（前に見ていたボード → いちばん上のボード）
 function fbPickBoard() {
@@ -20136,7 +20144,7 @@ function fbPickBoard() {
   if (id !== FB.subId) fbSelect(id);
 }
 function fbSelect(id) {
-  FB.boardId = id; FB.subId = id; FB.draft = null;
+  FB.boardId = id; FB.subId = id; FB.draft = null; fbTextClose();
   try { if (id) localStorage.setItem("fbBoard", id); } catch {}
   unlisten("freeStrokes");
   FB.strokes = new Map(); FB.loaded = false;
@@ -20155,8 +20163,9 @@ function fbPaintBar() {
   const boards = fbBoards(), cur = FB.boards.get(FB.boardId), mine = fbMine().length;
   setKids(FB.head,
     h("div", { class: "fb-top" },
+      h("button", { type: "button", class: "fb-back", "aria-label": "戻る（自由帳を閉じる）", onclick: () => closeFreePage() }, icon("chevron"), h("span", null, "戻る")),
       h("div", { class: "fb-title" }, icon("pen"), h("b", null, "自由帳"), cur && FB.loaded ? h("small", null, `線 ${FB.strokes.size}本`) : null),
-      h("button", { type: "button", class: "ql-close gl-close fb-close", "aria-label": "閉じる", onclick: closeFreePage }, icon("xmark"))),
+      h("button", { type: "button", class: "ql-close gl-close fb-close", "aria-label": "閉じる", onclick: () => closeFreePage() }, icon("xmark"))),
     boards.length || S.isAdmin ? h("div", { class: "fb-boards", role: "tablist", "aria-label": "ボード" },
       boards.map((b) => h("button", { type: "button", role: "tab", class: `pill fb-tab${b.id === FB.boardId ? " on" : ""}`, "aria-selected": String(b.id === FB.boardId), "data-board": b.id,
         onclick: () => { if (b.id !== FB.boardId) fbSelect(b.id); } }, b.name || "ボード")),
@@ -20169,17 +20178,22 @@ function fbPaintBar() {
     h("div", { class: "fb-colors", role: "radiogroup", "aria-label": "ペンの色" }, FB_COLORS.map(([c, n]) => {
       const on = !FB.eraser && FB.color === c;
       return h("button", { type: "button", class: `fb-color${on ? " on" : ""}`, style: `--c:${c}`, role: "radio", "aria-checked": String(on), "aria-label": n, title: n,
-        onclick: () => { FB.color = c; FB.eraser = false; fbSavePen(); fbPaintBar(); } });
+        onclick: () => { FB.color = c; FB.eraser = false; fbSavePen(); fbPaintBar(); fbTextStyle(); } });
     })),
-    h("div", { class: "fb-widths", role: "radiogroup", "aria-label": "線の太さ" }, FB_WIDTHS.map(([w, n]) =>
-      h("button", { type: "button", class: `fb-w${FB.w === w ? " on" : ""}`, role: "radio", "aria-checked": String(FB.w === w), "aria-label": `太さ：${n}`, title: n,
-        onclick: () => { FB.w = w; fbSavePen(); fbPaintBar(); } }, h("i", { style: `--d:${Math.round(3 + w * 0.55)}px;--c:${FB.eraser ? "var(--label)" : FB.color}` })))),
+    h("div", { class: "fb-widths", role: "radiogroup", "aria-label": FB.text ? "文字の大きさ" : "線の太さ" }, FB_WIDTHS.map(([w, n], i) =>
+      h("button", { type: "button", class: `fb-w${FB.w === w ? " on" : ""}`, role: "radio", "aria-checked": String(FB.w === w),
+        "aria-label": FB.text ? `文字の大きさ：${["小", "中", "大"][i]}` : `太さ：${n}`, title: FB.text ? ["小", "中", "大"][i] : n,
+        onclick: () => { FB.w = w; fbSavePen(); fbPaintBar(); fbTextStyle(); } },
+        FB.text ? h("b", { class: "fb-wa", style: `--f:${[12, 16, 21][i]}px;--c:${FB.color}` }, "あ") : h("i", { style: `--d:${Math.round(3 + w * 0.55)}px;--c:${FB.eraser ? "var(--label)" : FB.color}` })))),
     h("div", { class: "fb-acts" },
-      h("button", { type: "button", class: `fb-tool${FB.eraser ? " on" : ""}`, "aria-pressed": String(FB.eraser), onclick: () => { FB.eraser = !FB.eraser; fbPaintBar(); } }, "消しゴム"),
-      h("button", { type: "button", class: "fb-tool", disabled: !mine, title: "自分が描いた最後の線を消す", onclick: fbUndo }, "元に戻す"),
+      h("button", { type: "button", class: `fb-tool${FB.eraser ? " on" : ""}`, "aria-pressed": String(FB.eraser), onclick: () => { FB.eraser = !FB.eraser; FB.text = false; fbTextClose(); fbPaintBar(); } }, "消しゴム"),
+      h("button", { type: "button", class: `fb-tool fb-text-btn${FB.text ? " on" : ""}`, "aria-pressed": String(FB.text), title: "ボードの書きたい所を押すと、文字を打てます",
+        onclick: () => { FB.text = !FB.text; FB.eraser = false; if (!FB.text) fbTextClose(); fbPaintBar(); } }, "文字"),
+      h("button", { type: "button", class: "fb-tool", disabled: !mine, title: "自分が描いた最後の線・文字を消す", onclick: fbUndo }, "元に戻す"),
       h("button", { type: "button", class: "fb-tool", disabled: !FB.loaded, onclick: fbSave }, "画像で保存")),
   ] : null);
   FB.board.hidden = !cur;
+  FB.board.classList.toggle("texting", !!(cur && FB.text));
   FB.empty.hidden = !!cur;
   FB.empty.textContent = !FB.boardsLoaded ? "読み込み中…"
     : S.isAdmin ? "ボードがまだありません。上の「最初のボードを作る」を押すと、みんなで描けるボードができます。"
@@ -20210,9 +20224,30 @@ function fbPath(ctx, p, k) {
   }
   ctx.lineTo(p[2 * n - 2] * k, p[2 * n - 1] * k);
 }
+// v120b 文字：左上を (x, y) にして、ボードの右端で折り返す（どの端末でも同じ所で折れるよう、1文字ずつ測る）
+function fbTextLines(ctx, t, x, size, k) {
+  const maxW = Math.max(size, (FB_SIZE - x - 12)) * k, lines = [];
+  for (const para of String(t).split("\n")) {
+    let cur = "";
+    for (const ch of [...para]) {
+      if (cur && ctx.measureText(cur + ch).width > maxW) { lines.push(cur); cur = ch; } else cur += ch;
+    }
+    lines.push(cur);
+  }
+  return lines;
+}
 function fbStroke(ctx, s, k) {
   const p = Array.isArray(s.p) ? s.p.filter((v) => typeof v === "number") : [];
   if (p.length < 2) return;
+  if (typeof s.t === "string") {
+    const size = Math.min(80, Math.max(10, Number(s.w) || 46));
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = /^#[0-9a-f]{6}$/i.test(s.c ?? "") ? s.c : "#1c1c1e";
+    ctx.font = `700 ${size * k}px ${FB_FONT_FAMILY}`;
+    ctx.textBaseline = "top";
+    fbTextLines(ctx, s.t.slice(0, FB_TEXT_MAX), p[0], size, k).forEach((ln, i) => ctx.fillText(ln, p[0] * k, (p[1] + i * size * 1.25) * k));
+    return;
+  }
   ctx.globalCompositeOperation = s.e ? "destination-out" : "source-over"; // 消しゴムは描いた線を透明にする（下の白いボードが見える）
   ctx.strokeStyle = s.e ? "#000" : (/^#[0-9a-f]{6}$/i.test(s.c ?? "") ? s.c : "#1c1c1e");
   ctx.lineWidth = Math.min(80, Math.max(1, Number(s.w) || 11)) * k;
@@ -20251,6 +20286,7 @@ function fbPointer(cv) {
   cv.addEventListener("pointerdown", (e) => {
     if (!FB.boardId || FB.draft || (e.pointerType === "mouse" && e.button !== 0)) return;
     e.preventDefault();
+    if (FB.text) { FB.textPt = [...pt(e), e.pointerId]; return; } // v120b 文字：指を離したときに、押した所へ入力欄を出す（iPhone でキーボードが出るように）
     try { cv.setPointerCapture(e.pointerId); } catch {}
     FB.pid = e.pointerId;
     const [x, y] = pt(e);
@@ -20270,6 +20306,7 @@ function fbPointer(cv) {
     }
   });
   const end = (e) => { if (FB.draft && e.pointerId === FB.pid) fbCommit(); if (e.pointerId === FB.pid) FB.pid = null; };
+  cv.addEventListener("pointerup", (e) => { const t = FB.textPt; FB.textPt = null; if (t && t[2] === e.pointerId && FB.text && FB.boardId) fbTextAt(t[0], t[1]); });
   for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) cv.addEventListener(t, end);
 }
 // 指を離したら1本の線として保存する（送信中も、端末の控えにすぐ入るので消えない）
@@ -20277,11 +20314,47 @@ function fbCommit() {
   const d = FB.draft;
   FB.draft = null;
   if (!d || !FB.boardId) return;
-  if (FB.strokes.size >= FB_MAX_STROKES) { fbDraw(); return toast(`このボードは線がいっぱいです（${FB_MAX_STROKES}本まで）。管理者が「全部消す」か、新しいボードを使ってください`, true); }
-  setDoc(doc(C("freeStrokes")), { uid: S.user.uid, boardId: FB.boardId, c: d.c, w: d.w, e: !!d.e, p: d.p, at: serverTimestamp() })
-    .catch((e) => { console.error(e); toast(errMsg(e), true); fbDraw(); });
-  if (!navigator.onLine) toast("オフラインです。電波が戻ったら、描いた線が送られます");
+  fbSend({ c: d.c, w: d.w, e: !!d.e, p: d.p });
 }
+function fbSend(x) {
+  if (FB.strokes.size >= FB_MAX_STROKES) { fbDraw(); toast(`このボードは線がいっぱいです（${FB_MAX_STROKES}本まで）。管理者が「全部消す」か、新しいボードを使ってください`, true); return false; }
+  setDoc(doc(C("freeStrokes")), { uid: S.user.uid, boardId: FB.boardId, ...x, at: serverTimestamp() })
+    .catch((e) => { console.error(e); toast(errMsg(e), true); fbDraw(); });
+  if (!navigator.onLine) toast("オフラインです。電波が戻ったら、描いたものが送られます");
+  return true;
+}
+// v120b 文字の入力欄（ボードの上の、押した所に出す。決定で1件として保存）
+function fbTextAt(x, y) {
+  if (FB.textBox?.querySelector("textarea")?.value.trim()) FB.textOk?.(); // 打ちかけの文字があれば、先に決定してから次の場所へ
+  fbTextClose();
+  const ta = h("textarea", { class: "fb-text-in", rows: 1, maxlength: FB_TEXT_MAX, placeholder: "文字を入力", "aria-label": "ボードに書く文字", enterkeyhint: "done" });
+  const ok = () => {
+    const t = ta.value.replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, FB_TEXT_MAX);
+    fbTextClose();
+    if (t && FB.boardId) fbSend({ c: FB.color, w: FB_FONT[FB.w] ?? 46, e: false, p: [x, y], t });
+  };
+  const box = h("div", { class: `fb-text${x > 560 ? " right" : ""}${y > 760 ? " up" : ""}`, style: `left:${x / 10}%;top:${y / 10}%` }, ta,
+    h("div", { class: "fb-text-bar" },
+      h("button", { type: "button", class: "fb-tool", onclick: fbTextClose }, "やめる"),
+      h("button", { type: "button", class: "fb-tool on", onclick: ok }, "決定")));
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); fbTextClose(); }
+    else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); ok(); } // 改行は Shift+Enter
+  });
+  ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`; });
+  FB.textBox = box; FB.textOk = ok;
+  FB.board.append(box);
+  fbTextStyle();
+  ta.focus();
+}
+function fbTextStyle() {
+  const ta = FB.textBox?.querySelector("textarea");
+  if (!ta || !FB.cv) return;
+  const px = (FB_FONT[FB.w] ?? 46) * (FB.cv.clientWidth / FB_SIZE);
+  ta.style.color = FB.color;
+  ta.style.fontSize = `${Math.max(16, px)}px`; // 16px より小さいと iPhone で画面が拡大されるので、入力中は16px以上
+}
+function fbTextClose() { FB.textBox?.remove(); FB.textBox = null; }
 function fbUndo() {
   const last = fbMine().at(-1);
   if (last) fire(deleteDoc(D("freeStrokes", last.id)));
@@ -20745,7 +20818,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v120"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v120b"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;

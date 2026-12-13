@@ -563,6 +563,11 @@ await test("自由帳：なりすまし・ないボード・おかしな線・�
   await assertFails(setDoc(doc(alice(), "freeStrokes/s_x"), fbLine("alice", { extra: "x" })));               // 余計な項目
   await assertFails(setDoc(doc(alice(), "freeStrokes/s_t"), fbLine("alice", { at: new Date("2099-01-01") })));
   await assertFails(setDoc(doc(bob(), "profiles/P2/freeStrokes/s_b2"), fbLine("bob")));                     // 入っていない旅行
+  // v120b 文字
+  await assertSucceeds(setDoc(doc(alice(), "freeStrokes/s_txt"), fbLine("alice", { p: [100, 200], w: 46, t: "集合は10時！" })));
+  await assertFails(setDoc(doc(alice(), "freeStrokes/s_txt0"), fbLine("alice", { p: [100, 200], t: "" })));          // 空の文字
+  await assertFails(setDoc(doc(alice(), "freeStrokes/s_txtL"), fbLine("alice", { p: [100, 200], t: "あ".repeat(201) }))); // 長すぎる
+  await assertFails(setDoc(doc(alice(), "freeStrokes/s_txtN"), fbLine("alice", { p: [100, 200], t: 123 })));          // 文字ではない
 });
 await test("自由帳：線は書き換えられない。消せるのは自分の線と管理者だけ", async () => {
   await assertFails(updateDoc(doc(alice(), "freeStrokes/s_alice"), { c: "#000000" }));                     // 自分の線でも書き換えは不可

@@ -170,8 +170,10 @@ service cloud.firestore {
         || (coll in ['messages', 'dms'] && request.method == 'create' && canPost(pid, coll) && serverTime('at'))
         || (coll == 'chatImages' && request.method == 'create' && only(['uid', 'chat', 'data']) && str(d().data, 400000))
         // v120 自由帳：自分の線を1本ずつ足すだけ（書き換えはできない）。管理者が作ったボードにだけ描ける
+        // v120b 文字も1件として足せる（t に1〜200文字。p は文字の左上の位置）
         || (coll == 'freeStrokes' && request.method == 'create' && mine()
-          && only(['uid', 'boardId', 'c', 'w', 'e', 'p', 'at']) && str(d().boardId, 64) && str(d().c, 9) && num(d().w, 1, 80)
+          && only(['uid', 'boardId', 'c', 'w', 'e', 'p', 't', 'at']) && str(d().boardId, 64) && str(d().c, 9) && num(d().w, 1, 80)
+          && (!('t' in d()) || (str(d().t, 200) && d().t.size() >= 1))
           && d().e is bool && d().p is list && d().p.size() >= 2 && d().p.size() <= 1200
           && exists(at(pid, 'freeBoards', d().boardId)) && serverTime('at'))
         // 立て替え（自分が払った分・自分が払った精算だけ）
