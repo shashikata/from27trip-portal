@@ -535,6 +535,42 @@ await test("動画編集（videoKit）は管理者だけが読み書きできる
   await assertFails(setDoc(doc(alice(), "videoKit/x1"), { kind: "shot", text: "いたずら" }));
   await assertFails(deleteDoc(doc(bob(), "videoKit/memo")));
 });
+// v120 自由帳
+const fbLine = (uid, extra = {}) => ({ uid, boardId: "fb1", c: "#ff3b30", w: 11, e: false, p: [10, 10, 200, 300], at: serverTimestamp(), ...extra });
+await test("自由帳：ボードは管理者だけが作る・名前を変える・消す。参加者は読める", async () => {
+  await assertSucceeds(setDoc(doc(admin(), "freeBoards/fb1"), { name: "作戦", order: 1, by: "adminUid", createdAt: serverTimestamp() }));
+  await assertSucceeds(setDoc(doc(admin(), "profiles/P2/freeBoards/fb1"), { name: "P2のボード", order: 1, by: "adminUid", createdAt: serverTimestamp() }));
+  await assertSucceeds(getDocs(collection(bob(), "freeBoards")));
+  await assertSucceeds(getDocs(collection(carol(), "profiles/P2/freeBoards")));
+  await assertFails(setDoc(doc(alice(), "freeBoards/fbX"), { name: "勝手に", order: 1, uid: "alice" }));
+  await assertFails(updateDoc(doc(bob(), "freeBoards/fb1"), { name: "書き換え" }));
+  await assertFails(deleteDoc(doc(bob(), "freeBoards/fb1")));
+  await assertFails(getDocs(collection(bob(), "profiles/P2/freeBoards"))); // 入っていない旅行
+});
+await test("自由帳：参加者は自分の線を足せて、みんなの線を読める", async () => {
+  await assertSucceeds(setDoc(doc(alice(), "freeStrokes/s_alice"), fbLine("alice")));
+  await assertSucceeds(setDoc(doc(bob(), "freeStrokes/s_bob"), fbLine("bob", { e: true, w: 40 })));        // 消しゴム
+  await assertSucceeds(setDoc(doc(carol(), "profiles/P2/freeStrokes/s_carol"), fbLine("carol")));
+  await assertSucceeds(getDocs(query(collection(bob(), "freeStrokes"), where("boardId", "==", "fb1"))));
+  await assertFails(getDocs(collection(outsider(), "freeStrokes")));
+});
+await test("自由帳：なりすまし・ないボード・おかしな線・時刻のすり替えは書けない", async () => {
+  await assertFails(setDoc(doc(alice(), "freeStrokes/s_fake"), fbLine("bob")));                              // 他人になりすまし
+  await assertFails(setDoc(doc(alice(), "freeStrokes/s_nb"), fbLine("alice", { boardId: "nai" })));          // ないボード
+  await assertFails(setDoc(doc(alice(), "freeStrokes/s_big"), fbLine("alice", { p: Array(1202).fill(1) })));  // 点が多すぎる
+  await assertFails(setDoc(doc(alice(), "freeStrokes/s_one"), fbLine("alice", { p: [1] })));
+  await assertFails(setDoc(doc(alice(), "freeStrokes/s_w"), fbLine("alice", { w: 500 })));                   // 太すぎる
+  await assertFails(setDoc(doc(alice(), "freeStrokes/s_x"), fbLine("alice", { extra: "x" })));               // 余計な項目
+  await assertFails(setDoc(doc(alice(), "freeStrokes/s_t"), fbLine("alice", { at: new Date("2099-01-01") })));
+  await assertFails(setDoc(doc(bob(), "profiles/P2/freeStrokes/s_b2"), fbLine("bob")));                     // 入っていない旅行
+});
+await test("自由帳：線は書き換えられない。消せるのは自分の線と管理者だけ", async () => {
+  await assertFails(updateDoc(doc(alice(), "freeStrokes/s_alice"), { c: "#000000" }));                     // 自分の線でも書き換えは不可
+  await assertFails(setDoc(doc(alice(), "freeStrokes/s_alice"), fbLine("alice", { c: "#000000" })));
+  await assertFails(deleteDoc(doc(alice(), "freeStrokes/s_bob")));                                           // 他人の線
+  await assertSucceeds(deleteDoc(doc(alice(), "freeStrokes/s_alice")));                                       // 元に戻す
+  await assertSucceeds(deleteDoc(doc(admin(), "freeStrokes/s_bob")));                                         // 全部消す
+});
 await env.cleanup();
 for (const r of results) console.log(r[0] === "ok" ? "✅" : "❌", r[1], r[2] ?? "");
 const ng = results.filter((r) => r[0] !== "ok").length;

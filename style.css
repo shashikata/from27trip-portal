@@ -5012,7 +5012,7 @@ body:has(> .lobby-fab.up) .shell.single .page { padding-bottom: calc(290px + env
 /* v114 PC の上部バー：ボタンが増えても折り返さない（狭い PC はアイコンの下に名前） */
 .desk-btn { white-space: nowrap; }
 .desk-bar .me-chip, .desk-bar .badge { white-space: nowrap; flex: none; }
-@media (max-width: 1399px) {
+@media (max-width: 1599px) { /* v120 自由帳のボタンが増えたので 1400→1600 未満に広げた */
   .desk-bar { gap: 8px; padding: 0 14px; }
   .desk-actions { gap: 2px; }
   .desk-btn:not(.desk-refresh) { position: relative; flex-direction: column; gap: 2px; padding: 4px 7px; font-size: 11px; line-height: 1.2; }
@@ -5185,3 +5185,45 @@ body:has(> .lobby-fab.up) .shell.single .page { padding-bottom: calc(290px + env
   .q-edit.folded .q-fold-text { padding-right: 4px; }
 }
 @media (min-width: 761px) { .q-fold-text { flex: 1 1 200px; padding-left: 0; } .q-fold-meta { flex: none; padding-left: 0; } }
+
+/* v120 自由帳（手がきのホワイトボード） */
+.fb-page { position: fixed; inset: 0; z-index: 75; display: flex; flex-direction: column; background: var(--bg); color: var(--label); padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); overflow-y: auto; overscroll-behavior: contain; }
+.fb-head { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 12px 16px 6px; }
+.fb-top { display: flex; align-items: center; gap: 10px; }
+.fb-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 20px; }
+.fb-title .icon { width: 22px; height: 22px; color: var(--accent); }
+.fb-title small { font-size: 12px; font-weight: 600; color: var(--label-2); white-space: nowrap; }
+.fb-top .fb-close { margin-left: auto; }
+.fb-boards { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px 0; margin: 0 -16px; padding-inline: 16px; }
+.fb-boards::-webkit-scrollbar { display: none; }
+.fb-tab, .fb-new { flex: none; white-space: nowrap; min-height: 36px; }
+.fb-tab.on { background: var(--accent); color: var(--on-accent); font-weight: 700; }
+.fb-new .icon { width: 16px; height: 16px; }
+.fb-admin { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.fb-admin .text-btn { min-height: 32px; padding: 4px 0; font-size: 14px; }
+.fb-tools { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 4px 16px 8px; }
+.fb-tools:empty { display: none; }
+.fb-colors, .fb-widths, .fb-acts { display: flex; align-items: center; gap: 6px; }
+.fb-color { width: 34px; height: 34px; border-radius: 50%; border: 0; padding: 0; background: var(--c); box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .25); cursor: pointer; }
+.fb-color.on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--label); }
+.fb-w { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 10px; border: 0; background: var(--fill); cursor: pointer; }
+.fb-w i { width: var(--d); height: var(--d); border-radius: 50%; background: var(--c); }
+.fb-w.on { box-shadow: inset 0 0 0 2px var(--accent); }
+.fb-tool { min-height: 36px; padding: 6px 12px; border-radius: 10px; border: 0; background: var(--fill); color: var(--label); font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.fb-tool.on { background: var(--accent); color: var(--on-accent); }
+.fb-tool:disabled { opacity: .4; cursor: default; }
+.fb-stage { flex: 1 1 auto; min-height: 240px; display: grid; place-items: center; padding: 4px 16px 16px; }
+.fb-board { position: relative; overflow: hidden; border-radius: 14px; background: #fff; box-shadow: 0 0 0 1px var(--edge), 0 10px 30px rgba(0, 0, 0, .35); }
+.fb-canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.fb-empty { max-width: 420px; padding: 24px 8px; text-align: center; color: var(--label-2); line-height: 1.7; }
+@media (min-width: 1100px) {
+  .fb-head { padding: 18px 28px 6px; }
+  .fb-boards { margin: 0 -28px; padding-inline: 28px; }
+  .fb-tools { padding: 4px 28px 10px; gap: 8px 22px; }
+  .fb-stage { padding: 4px 28px 24px; }
+}
+/* v120 自由帳のボタンが増えて、管理者のスマホは左上のボタンが9個＋更新になった。狭い画面では丸を画面の幅に合わせて少し小さくする */
+@media (max-width: 430px) {
+  .nav-left:has(> .nav-gear:nth-child(10)) .nav-gear:not(.nav-refresh) { width: min(40px, calc((100vw - 38px) / 9)); padding: 5px 1px; }
+  .nav-left:has(> .nav-gear:nth-child(10)) .nav-refresh { width: 30px; }
+}

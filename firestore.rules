@@ -65,7 +65,8 @@ service cloud.firestore {
     function readAll(coll) {
       return coll in ['config', 'members', 'announcements', 'pointLogs', 'stats', 'quizAnswers', 'live',
         'quizSabo', 'quizBets', 'polls', 'votes', 'payments', 'expenses', 'checklists', 'locGroups', 'locations',
-        'mapPins', 'messages', 'files', 'fileChunks', 'assignments', 'games', 'gameLobbies', 'plans'];
+        'mapPins', 'messages', 'files', 'fileChunks', 'assignments', 'games', 'gameLobbies', 'plans',
+        'freeBoards', 'freeStrokes'];
     }
     // 1件ずつなら読めるもの（一覧は読めない）
     function getOnly(coll) {
@@ -168,6 +169,11 @@ service cloud.firestore {
         // チャット（全体・自分のチーム・自分と管理者・自分が入っている DM）
         || (coll in ['messages', 'dms'] && request.method == 'create' && canPost(pid, coll) && serverTime('at'))
         || (coll == 'chatImages' && request.method == 'create' && only(['uid', 'chat', 'data']) && str(d().data, 400000))
+        // v120 自由帳：自分の線を1本ずつ足すだけ（書き換えはできない）。管理者が作ったボードにだけ描ける
+        || (coll == 'freeStrokes' && request.method == 'create' && mine()
+          && only(['uid', 'boardId', 'c', 'w', 'e', 'p', 'at']) && str(d().boardId, 64) && str(d().c, 9) && num(d().w, 1, 80)
+          && d().e is bool && d().p is list && d().p.size() >= 2 && d().p.size() <= 1200
+          && exists(at(pid, 'freeBoards', d().boardId)) && serverTime('at'))
         // 立て替え（自分が払った分・自分が払った精算だけ）
         || (coll == 'expenses' && request.method == 'create' && d().amount is int && d().amount > 0 && d().amount <= 10000000 && serverTime('createdAt')
             && ((d().kind == 'expense' && d().payer == me() && only(['uid', 'kind', 'payer', 'title', 'amount', 'split', 'createdAt']) && str(d().title, 100))
@@ -225,7 +231,7 @@ service cloud.firestore {
     }
     // 消す（自分のものだけ。共有のチェックは誰でも外せる）
     function memberDelete(coll) {
-      return (coll in ['acks', 'locations', 'votes', 'payReports', 'pollRequests', 'expenses', 'pushSubs'] && wasMine())
+      return (coll in ['acks', 'locations', 'votes', 'payReports', 'pollRequests', 'expenses', 'pushSubs', 'freeStrokes'] && wasMine())
         || (coll in ['quizSabo', 'quizBets'] && wasMine() && resource.data.status == 'pending')
         || (coll == 'checks' && (wasMine() || resource.data.shared == true));
     }

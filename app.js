@@ -286,7 +286,7 @@ if (USE_EMULATOR) window.__S = S; // テスト用
 // 頻繁に更新されるデータは、関係する所だけ描き直す（全体を描き直すと人数・件数が増えたときに重くなる）
 //   loc  : 位置（地図だけ）
 //   quiz : クイズの進行・解答（クイズの画面だけ）
-const RENDER_KIND = { msgRecent: "chat", dmRecent: "chat", chatOpen: "chat", locations: "loc", mapPins: "loc", live: "quiz", quizAnswers: "quiz", quizSabo: "quiz", quizBets: "quiz", games: "game", gameSecrets: "game", gameActs: "game", gameLobbies: "game", playLogs: "game", videoKit: "video" };
+const RENDER_KIND = { msgRecent: "chat", dmRecent: "chat", chatOpen: "chat", locations: "loc", mapPins: "loc", live: "quiz", quizAnswers: "quiz", quizSabo: "quiz", quizBets: "quiz", games: "game", gameSecrets: "game", gameActs: "game", gameLobbies: "game", playLogs: "game", videoKit: "video", freeBoards: "free", freeStrokes: "free" };
 
 // テスト用（エミュレーターのときだけ）：届いたデータの件数（＝読み取りの回数）と、描き直しの回数・時間を数える
 const PERF = USE_EMULATOR ? (window.__perf = { reads: {}, renders: {}, renderMs: 0 }) : null;
@@ -757,6 +757,7 @@ function switchProfile(pid) {
   if (!pid || pid === S.pid) return;
   closeSheet();
   closeVideoPage();
+  closeFreePage();
   unlistenAll();
   if (!S.isAdmin && LOC.watchId != null) { navigator.geolocation.clearWatch(LOC.watchId); LOC.watchId = null; LOC.lastSent = null; }
   resetProfileData();
@@ -856,6 +857,7 @@ onAuthStateChanged(auth, async (user) => {
   authBooting = false;
   // QRコードから開いたときは、先にそのアカウントでログインする（ログインし直すと、この関数がもう一度呼ばれる）
   if (qrLogin && await handleQrLogin(user)) return;
+  closeFreePage(); // v120 ログアウト・アカウントの切り替えで、開いていた自由帳を閉じる
   unlistenAll();
   resetProfileData();
   Object.assign(S, { authReady: true, user, isAdmin: !!user && isAdminEmail(user.email), pid: null, profiles: new Map(), myProfiles: [], sheet: null });
@@ -1165,6 +1167,7 @@ const ICONS = {
   play: '<path d="M8 5.5v13l10.5-6.5L8 5.5Z"/>',
   arrows: '<path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5"/>',
   list: '<path d="M9 6.5h11M9 12h11M9 17.5h11"/><path d="m3.5 6.5 1.2 1.2L7 5.3M3.5 12l1.2 1.2L7 10.8M3.5 17.5l1.2 1.2L7 16.3"/>',
+  pen: '<path d="M4.5 19.5l1.2-4.3L16.4 4.5a2 2 0 0 1 2.9 0l.2.2a2 2 0 0 1 0 2.9L8.8 18.3z"/><path d="M14.6 6.3l3.1 3.1"/>',
   film: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M7.5 5v14M16.5 5v14M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4"/>',
   chat: '<path d="M4.5 5.5h15a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H10l-4.5 3.5V16.5h-1a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z"/><path d="M8 10h8M8 13h5"/>',
 };
@@ -2520,7 +2523,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v119b"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v120"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -20069,6 +20072,270 @@ const LOBBY_ADMIN_TABS = [
   { key: "settings", icon: "gear", label: "設定", view: settingsView, sheet: true },
 ];
 
+// ---------------------------------------------------------------- v120 自由帳：手がきのホワイトボード（全員が描ける。ボードは管理者が何枚でも作れる）
+// freeBoards/{id} ：{ name, order, by, createdAt }（管理者だけが作る・名前を変える・消す。参加者は読むだけ）
+// freeStrokes/{id}：{ uid, boardId, c: 色, w: 太さ, e: 消しゴムか, p: [x, y, x, y, …]（0〜1000 の整数）, at }
+//   線1本で1件。だれでも自分の線を足せる（書き換えはできない）。消せるのは自分の線（元に戻す）と、管理者（全部消す・ボードを削除）
+//   開いている間だけ、そのボードの線を購読する（ほかの人の線は、指を離したときに届く）
+const FB_SIZE = 1000;        // ボードの座標（縦横とも 0〜1000。どの端末でも同じ位置に描ける）
+const FB_MAX_PTS = 600;      // 1本の線の点の数の上限（超えたら続きを新しい線に分ける）
+const FB_MAX_STROKES = 3000; // 1つのボードの線の上限（開くたびに全部読むので）
+const FB_COLORS = [["#1c1c1e", "黒"], ["#ff3b30", "赤"], ["#007aff", "青"], ["#34c759", "緑"], ["#ff9500", "オレンジ"], ["#af52de", "紫"]];
+const FB_WIDTHS = [[5, "細い"], [11, "ふつう"], [24, "太い"]];
+const FB = { open: false, boardId: null, subId: null, color: "#1c1c1e", w: 11, eraser: false, boards: new Map(), strokes: new Map(), loaded: false, draft: null, pid: null, el: null, cv: null, raf: 0 };
+try { const p = JSON.parse(localStorage.getItem("fbPen") || "null"); if (p && FB_COLORS.some(([c]) => c === p.c)) FB.color = p.c; if (p && FB_WIDTHS.some(([w]) => w === p.w)) FB.w = p.w; } catch {}
+if (USE_EMULATOR) window.__FB = FB; // テスト用
+const fbSavePen = () => { try { localStorage.setItem("fbPen", JSON.stringify({ c: FB.color, w: FB.w })); } catch {} };
+const fbBoards = () => [...FB.boards.values()].sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id));
+const fbAt = (x) => x.at?.toMillis?.() ?? Number.MAX_SAFE_INTEGER; // 送信中で時刻がまだない線は最後に描く
+const fbStrokes = () => [...FB.strokes.values()].sort((a, b) => fbAt(a) - fbAt(b) || a.id.localeCompare(b.id));
+const fbMine = () => fbStrokes().filter((s) => s.uid === S.user?.uid);
+
+function openFreePage() {
+  closeFreePage();
+  FB.open = true;
+  FB.el = h("div", { class: "fb-page", role: "dialog", "aria-modal": "true", "aria-label": "自由帳" });
+  document.body.append(FB.el);
+  FB.head = h("div", { class: "fb-head" });
+  FB.tools = h("div", { class: "fb-tools" });
+  FB.cv = h("canvas", { class: "fb-canvas", role: "img", "aria-label": "ホワイトボード（指・ペン・マウスで描けます）" });
+  FB.board = h("div", { class: "fb-board", hidden: true }, FB.cv);
+  FB.empty = h("div", { class: "fb-empty", hidden: true });
+  FB.stage = h("div", { class: "fb-stage" }, FB.board, FB.empty);
+  FB.el.append(FB.head, FB.tools, FB.stage);
+  fbPointer(FB.cv);
+  listen("freeBoards", C("freeBoards"), (s) => {
+    if (!s) return;
+    FB.boards = new Map(s.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
+    FB.boardsLoaded = true;
+    fbPickBoard();
+    fbPaintBar();
+  });
+  FB.keys = (e) => { if (e.key === "Escape" && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? "")) closeFreePage(); };
+  document.addEventListener("keydown", FB.keys);
+  FB.ro = new ResizeObserver(() => fbFit());
+  FB.ro.observe(FB.stage);
+  fbPaintBar();
+  FB.el.querySelector(".fb-close")?.focus();
+}
+function closeFreePage() {
+  document.querySelector(".fb-page")?.remove();
+  if (FB.keys) document.removeEventListener("keydown", FB.keys);
+  FB.keys = null;
+  FB.ro?.disconnect(); FB.ro = null;
+  if (!FB.open) return;
+  FB.open = false;
+  unlisten("freeBoards"); unlisten("freeStrokes");
+  cancelAnimationFrame(FB.raf);
+  Object.assign(FB, { boardId: null, subId: null, boards: new Map(), strokes: new Map(), loaded: false, boardsLoaded: false, draft: null, pid: null, el: null, cv: null });
+}
+// 見るボードを決める（前に見ていたボード → いちばん上のボード）
+function fbPickBoard() {
+  let id = FB.boardId && FB.boards.has(FB.boardId) ? FB.boardId : null;
+  if (!id) { let saved = null; try { saved = localStorage.getItem("fbBoard"); } catch {} id = saved && FB.boards.has(saved) ? saved : fbBoards()[0]?.id ?? null; }
+  if (id !== FB.subId) fbSelect(id);
+}
+function fbSelect(id) {
+  FB.boardId = id; FB.subId = id; FB.draft = null;
+  try { if (id) localStorage.setItem("fbBoard", id); } catch {}
+  unlisten("freeStrokes");
+  FB.strokes = new Map(); FB.loaded = false;
+  if (id) listen("freeStrokes", query(C("freeStrokes"), where("boardId", "==", id)), (s) => {
+    if (!s || FB.subId !== id) return;
+    FB.strokes = new Map(s.docs.map((d) => [d.id, { id: d.id, ...d.data({ serverTimestamps: "estimate" }) }]));
+    FB.loaded = true;
+    fbDraw(); fbPaintBar();
+  });
+  fbPaintBar(); fbFit();
+}
+
+// 上の見出し（ボードの切り替え・管理者の操作）と道具（色・太さ・消しゴム・元に戻す・画像で保存）
+function fbPaintBar() {
+  if (!FB.open) return;
+  const boards = fbBoards(), cur = FB.boards.get(FB.boardId), mine = fbMine().length;
+  setKids(FB.head,
+    h("div", { class: "fb-top" },
+      h("div", { class: "fb-title" }, icon("pen"), h("b", null, "自由帳"), cur && FB.loaded ? h("small", null, `線 ${FB.strokes.size}本`) : null),
+      h("button", { type: "button", class: "ql-close gl-close fb-close", "aria-label": "閉じる", onclick: closeFreePage }, icon("xmark"))),
+    boards.length || S.isAdmin ? h("div", { class: "fb-boards", role: "tablist", "aria-label": "ボード" },
+      boards.map((b) => h("button", { type: "button", role: "tab", class: `pill fb-tab${b.id === FB.boardId ? " on" : ""}`, "aria-selected": String(b.id === FB.boardId), "data-board": b.id,
+        onclick: () => { if (b.id !== FB.boardId) fbSelect(b.id); } }, b.name || "ボード")),
+      S.isAdmin ? h("button", { type: "button", class: "pill fb-new", onclick: () => guard(null, fbNewBoard) }, icon("plus"), boards.length ? "ボードを足す" : "最初のボードを作る") : null) : null,
+    S.isAdmin && cur ? h("div", { class: "fb-admin" },
+      h("button", { type: "button", class: "text-btn", onclick: () => fbRename(cur) }, "名前を変える"),
+      h("button", { type: "button", class: "text-btn destructive", disabled: !FB.strokes.size, onclick: () => guard(null, () => fbClear(cur)) }, "全部消す"),
+      h("button", { type: "button", class: "text-btn destructive", onclick: () => guard(null, () => fbDelBoard(cur)) }, "ボードを削除")) : null);
+  setKids(FB.tools, cur ? [
+    h("div", { class: "fb-colors", role: "radiogroup", "aria-label": "ペンの色" }, FB_COLORS.map(([c, n]) => {
+      const on = !FB.eraser && FB.color === c;
+      return h("button", { type: "button", class: `fb-color${on ? " on" : ""}`, style: `--c:${c}`, role: "radio", "aria-checked": String(on), "aria-label": n, title: n,
+        onclick: () => { FB.color = c; FB.eraser = false; fbSavePen(); fbPaintBar(); } });
+    })),
+    h("div", { class: "fb-widths", role: "radiogroup", "aria-label": "線の太さ" }, FB_WIDTHS.map(([w, n]) =>
+      h("button", { type: "button", class: `fb-w${FB.w === w ? " on" : ""}`, role: "radio", "aria-checked": String(FB.w === w), "aria-label": `太さ：${n}`, title: n,
+        onclick: () => { FB.w = w; fbSavePen(); fbPaintBar(); } }, h("i", { style: `--d:${Math.round(3 + w * 0.55)}px;--c:${FB.eraser ? "var(--label)" : FB.color}` })))),
+    h("div", { class: "fb-acts" },
+      h("button", { type: "button", class: `fb-tool${FB.eraser ? " on" : ""}`, "aria-pressed": String(FB.eraser), onclick: () => { FB.eraser = !FB.eraser; fbPaintBar(); } }, "消しゴム"),
+      h("button", { type: "button", class: "fb-tool", disabled: !mine, title: "自分が描いた最後の線を消す", onclick: fbUndo }, "元に戻す"),
+      h("button", { type: "button", class: "fb-tool", disabled: !FB.loaded, onclick: fbSave }, "画像で保存")),
+  ] : null);
+  FB.board.hidden = !cur;
+  FB.empty.hidden = !!cur;
+  FB.empty.textContent = !FB.boardsLoaded ? "読み込み中…"
+    : S.isAdmin ? "ボードがまだありません。上の「最初のボードを作る」を押すと、みんなで描けるボードができます。"
+    : "ボードがまだありません。管理者がボードを作ると、ここでみんなと一緒に描けます。";
+}
+
+// ボードを、残りの場所に入る正方形の大きさにする（端末の画素の細かさに合わせて描く）
+function fbFit() {
+  if (!FB.open || !FB.cv || FB.board.hidden) return;
+  const cs = getComputedStyle(FB.stage);
+  const w = FB.stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const hh = FB.stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  const side = Math.max(220, Math.floor(Math.min(w, hh > 120 ? hh : w)));
+  const px = Math.round(side * Math.min(3, window.devicePixelRatio || 1));
+  FB.board.style.width = FB.board.style.height = `${side}px`;
+  if (FB.cv.width !== px) { FB.cv.width = FB.cv.height = px; fbDraw(true); }
+}
+
+// 線を描く（点の間はなめらかな曲線でつなぐ）
+function fbPath(ctx, p, k) {
+  const n = p.length >> 1;
+  ctx.beginPath();
+  ctx.moveTo(p[0] * k, p[1] * k);
+  if (n === 1) { ctx.lineTo(p[0] * k + 0.01, p[1] * k); return; }
+  for (let i = 1; i < n - 1; i++) {
+    const x = p[2 * i] * k, y = p[2 * i + 1] * k;
+    ctx.quadraticCurveTo(x, y, (x + p[2 * i + 2] * k) / 2, (y + p[2 * i + 3] * k) / 2);
+  }
+  ctx.lineTo(p[2 * n - 2] * k, p[2 * n - 1] * k);
+}
+function fbStroke(ctx, s, k) {
+  const p = Array.isArray(s.p) ? s.p.filter((v) => typeof v === "number") : [];
+  if (p.length < 2) return;
+  ctx.globalCompositeOperation = s.e ? "destination-out" : "source-over"; // 消しゴムは描いた線を透明にする（下の白いボードが見える）
+  ctx.strokeStyle = s.e ? "#000" : (/^#[0-9a-f]{6}$/i.test(s.c ?? "") ? s.c : "#1c1c1e");
+  ctx.lineWidth = Math.min(80, Math.max(1, Number(s.w) || 11)) * k;
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  fbPath(ctx, p, k);
+  ctx.stroke();
+  ctx.globalCompositeOperation = "source-over";
+}
+function fbDraw(now = false) {
+  if (!FB.cv) return;
+  const run = () => {
+    if (!FB.cv) return;
+    const cv = FB.cv, ctx = cv.getContext("2d"), k = cv.width / FB_SIZE;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    for (const s of fbStrokes()) fbStroke(ctx, s, k);
+    if (FB.draft) fbStroke(ctx, FB.draft, k);
+  };
+  cancelAnimationFrame(FB.raf);
+  if (now) run(); else FB.raf = requestAnimationFrame(run);
+}
+// 描いている途中は、増えた所だけ足して描く（毎回すべて描き直すと、線が多いときに遅れる）
+function fbSeg(x0, y0, x1, y1) {
+  const d = FB.draft, ctx = FB.cv.getContext("2d"), k = FB.cv.width / FB_SIZE;
+  ctx.globalCompositeOperation = d.e ? "destination-out" : "source-over";
+  ctx.strokeStyle = d.e ? "#000" : d.c;
+  ctx.lineWidth = d.w * k; ctx.lineCap = "round"; ctx.lineJoin = "round";
+  ctx.beginPath(); ctx.moveTo(x0 * k, y0 * k); ctx.lineTo(x1 * k + (x0 === x1 && y0 === y1 ? 0.01 : 0), y1 * k); ctx.stroke();
+  ctx.globalCompositeOperation = "source-over";
+}
+function fbPointer(cv) {
+  const pt = (e) => {
+    const r = cv.getBoundingClientRect();
+    return [Math.round(Math.min(FB_SIZE, Math.max(0, ((e.clientX - r.left) / r.width) * FB_SIZE))), Math.round(Math.min(FB_SIZE, Math.max(0, ((e.clientY - r.top) / r.height) * FB_SIZE)))];
+  };
+  cv.addEventListener("pointerdown", (e) => {
+    if (!FB.boardId || FB.draft || (e.pointerType === "mouse" && e.button !== 0)) return;
+    e.preventDefault();
+    try { cv.setPointerCapture(e.pointerId); } catch {}
+    FB.pid = e.pointerId;
+    const [x, y] = pt(e);
+    FB.draft = { c: FB.color, w: FB.eraser ? Math.max(40, FB.w * 3) : FB.w, e: FB.eraser, p: [x, y] };
+    fbSeg(x, y, x, y);
+  });
+  cv.addEventListener("pointermove", (e) => {
+    const d = FB.draft;
+    if (!d || e.pointerId !== FB.pid) return;
+    e.preventDefault();
+    for (const ev of e.getCoalescedEvents?.() ?? [e]) {
+      const [x, y] = pt(ev), n = d.p.length;
+      if (Math.hypot(x - d.p[n - 2], y - d.p[n - 1]) < 3) continue; // 3（ボードの幅の0.3%）より細かい動きは点にしない
+      fbSeg(d.p[n - 2], d.p[n - 1], x, y);
+      d.p.push(x, y);
+      if (d.p.length >= FB_MAX_PTS * 2) { fbCommit(); FB.draft = { ...d, p: [x, y] }; } // 長い線は分けて送る
+    }
+  });
+  const end = (e) => { if (FB.draft && e.pointerId === FB.pid) fbCommit(); if (e.pointerId === FB.pid) FB.pid = null; };
+  for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) cv.addEventListener(t, end);
+}
+// 指を離したら1本の線として保存する（送信中も、端末の控えにすぐ入るので消えない）
+function fbCommit() {
+  const d = FB.draft;
+  FB.draft = null;
+  if (!d || !FB.boardId) return;
+  if (FB.strokes.size >= FB_MAX_STROKES) { fbDraw(); return toast(`このボードは線がいっぱいです（${FB_MAX_STROKES}本まで）。管理者が「全部消す」か、新しいボードを使ってください`, true); }
+  setDoc(doc(C("freeStrokes")), { uid: S.user.uid, boardId: FB.boardId, c: d.c, w: d.w, e: !!d.e, p: d.p, at: serverTimestamp() })
+    .catch((e) => { console.error(e); toast(errMsg(e), true); fbDraw(); });
+  if (!navigator.onLine) toast("オフラインです。電波が戻ったら、描いた線が送られます");
+}
+function fbUndo() {
+  const last = fbMine().at(-1);
+  if (last) fire(deleteDoc(D("freeStrokes", last.id)));
+}
+// 画像で保存：白い背景に今の線を描いた PNG（1500×1500）
+function fbSave() {
+  const N = 1500, layer = document.createElement("canvas"), out = document.createElement("canvas");
+  layer.width = layer.height = out.width = out.height = N;
+  const lc = layer.getContext("2d");
+  for (const s of fbStrokes()) fbStroke(lc, s, N / FB_SIZE);
+  const oc = out.getContext("2d");
+  oc.fillStyle = "#ffffff"; oc.fillRect(0, 0, N, N); oc.drawImage(layer, 0, 0);
+  out.toBlob((b) => {
+    if (!b) return toast("画像を作れませんでした", true);
+    const url = URL.createObjectURL(b), a = h("a", { href: url, download: `jiyucho_${new Date().toISOString().slice(0, 16).replace(/\D/g, "")}.png` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }, "image/png");
+}
+// ---- 管理者：ボードを作る・名前を変える・全部消す・削除
+async function fbNewBoard() {
+  const n = FB.boards.size + 1;
+  const name = prompt("ボードの名前", `ボード${n}`);
+  if (name == null) return;
+  const ref = await addDoc(C("freeBoards"), { name: name.trim().slice(0, 40) || `ボード${n}`, order: Date.now(), by: S.user.uid, createdAt: serverTimestamp() });
+  fbSelect(ref.id);
+}
+function fbRename(b) {
+  const name = prompt("ボードの名前", b.name || "");
+  if (name == null || !name.trim()) return;
+  fire(updateDoc(D("freeBoards", b.id), { name: name.trim().slice(0, 40) }), "名前を変えました");
+}
+async function fbDelStrokes(boardId) {
+  const snap = await getDocs(query(C("freeStrokes"), where("boardId", "==", boardId)));
+  for (let i = 0; i < snap.docs.length; i += 400) {
+    const batch = writeBatch(db);
+    snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  }
+  return snap.size;
+}
+async function fbClear(b) {
+  if (!confirm(`「${b.name}」の線を全部消しますか？（みんなの画面からも消えます。元に戻せません）`)) return;
+  const n = await fbDelStrokes(b.id);
+  toast(`${n}本の線を消しました`);
+}
+async function fbDelBoard(b) {
+  if (!confirm(`ボード「${b.name}」を削除しますか？（描いた線もすべて消えます。元に戻せません）`)) return;
+  await fbDelStrokes(b.id);
+  await deleteDoc(D("freeBoards", b.id));
+  if (FB.boardId === b.id) { FB.boardId = null; try { localStorage.removeItem("fbBoard"); } catch {} }
+  toast("ボードを削除しました");
+}
+
 // v107 参加者のスマホ：上のボタンで開くチーム・表メモ／下の切り替えでいま出している欄
 const MEMBER_TOP_TEAM = { key: "team", icon: "flag", label: "チーム", view: () => { const v = memberTeam({ compact: true }); v.el.querySelector(":scope > .section-title")?.remove(); return v; }, sheet: true };
 const MEMBER_TOP_NOTES = { key: "notes", icon: "note", label: "表・メモ", view: () => notesView({ withTitle: false }), sheet: true };
@@ -20084,6 +20351,7 @@ const MEMBER_TABS = [
   { key: "allocs", icon: "bed", label: "部屋・車", view: memberAllocsView, sheet: true }, // v96 公開前は灰色（押すと「まだ公開されていません」）
   { key: "chat", icon: "chat", label: "チャット", view: chatView, sheet: true },
   { key: "map", icon: "map", label: "地図", view: mapView, sheet: true },
+  { key: "free", icon: "pen", label: "自由帳", view: () => ({ el: h("div"), update() {} }), page: () => openFreePage(), sheet: true }, // v120 全画面のページ
   { key: "settings", icon: "gear", label: "設定", view: settingsView, sheet: true },
 ];
 const ADMIN_TABS = [
@@ -20101,6 +20369,7 @@ const ADMIN_TABS = [
   { key: "map", icon: "map", label: "地図", view: mapView, sheet: true },
   // v114 動画編集：小窓ではなく全画面のページを開く（page）
   { key: "video", icon: "film", label: "動画編集", view: () => ({ el: h("div"), update() {} }), page: () => openVideoPage(), sheet: true },
+  { key: "free", icon: "pen", label: "自由帳", view: () => ({ el: h("div"), update() {} }), page: () => openFreePage(), sheet: true }, // v120
   { key: "settings", icon: "gear", label: "設定", view: settingsView, sheet: true },
 ];
 
@@ -20476,7 +20745,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v119b"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v120"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;
