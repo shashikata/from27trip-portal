@@ -229,6 +229,7 @@ Firebase 側のルール（`firestore.rules`）で、次のことを保証して
 | `config.js` | **ここだけ書き換える**（Firebase の設定、タイトル、管理者ID） |
 | `firestore.rules` | 誰が何を読み書きできるかのルール（Firebase に貼り付ける） |
 | `sw.js` / `manifest.webmanifest` / `icon*` | オフラインで開くための仕組みとアイコン |
+| `AGENTS.md` / `CLAUDE.md` | ほかの AI（コーディングアシスタント）向けの概要と、作業のルール |
 | `firebase.json` / `tests/` | 手元でのテスト用（公開には不要だが、置いておいても害はない）。`tests/rules-result.json` はルールテストの結果で、開発者向けのページが読み込む |
 
 ## テストの方法（開発者向け）
