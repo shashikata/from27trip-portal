@@ -1,6 +1,6 @@
 // 電波がない状態でもアプリ本体（画面）を開けるようにするためのキャッシュ。
 // データ（お知らせ・ポイント）は Firestore 側のオフラインキャッシュが担当する。
-const CACHE = "island-v124";
+const CACHE = "island-v125";
 const TILES = "island-tiles-v1"; // 地図の絵（一度見た範囲を保存しておく）
 const SDK = "https://www.gstatic.com/firebasejs/10.12.2/";
 const PRECACHE = [
@@ -65,7 +65,7 @@ self.addEventListener("fetch", (e) => {
   }
 
   // 自分のファイルはキャッシュ優先（スマホで開くたびに通信を待たないように）。
-  // 新しい版は CACHE の名前を変えて公開するので、この sw.js が更新された時点で入れ替わり、画面が1回読み直される。
+  // 新しい版は CACHE の名前を変えて公開するので、この sw.js が更新された時点で入れ替わり、開いている画面には「新しい版があります」と出る（中身が出る前なら、その場で読み直す）。
   // キャッシュに無いものだけネットから取る（電波が弱くて 4 秒以内に返らなければトップ画面）
   if (url.origin === self.location.origin) {
     e.respondWith(

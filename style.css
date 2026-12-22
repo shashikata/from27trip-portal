@@ -5496,3 +5496,16 @@ input.plain.pb-name { flex: 1 1 0; width: auto; min-width: 0; font-size: 16px; f
 .split-cols .gp-rail .gp-ctl-lb { display: none; }
 .gs-cols .pick { max-width: 100%; min-width: 0; }
 .gs-cols .pick small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- v125 スマホ・タブレットでは、中身を隠さずに切り替える ---------- */
+@keyframes vtMove { from { transform: translateY(8px); } }
+@media (max-width: 1099px), (pointer: coarse) {
+  .vt-in, .vt-soft { animation: vtMove .24s cubic-bezier(.2, .9, .25, 1); }
+  .vt-in > * { animation: none; }
+  .sheet { animation: vtMove .24s cubic-bezier(.2, .9, .25, 1); }
+}
+@media (prefers-reduced-motion: reduce) { .vt-in, .vt-soft, .sheet { animation: none; } }
+.new-ver { position: fixed; left: 50%; bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 30; transform: translateX(-50%); display: flex; align-items: center; max-width: calc(100vw - 32px); padding: 0 4px 0 6px; border-radius: 999px; background: var(--cell-2); box-shadow: inset 0 0 0 1px var(--edge), 0 8px 30px rgba(0, 0, 0, .6); }
+.new-ver-go { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 8px; border: none; background: none; color: var(--accent); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.new-ver-go .icon { width: 17px; height: 17px; }
+.new-ver .icon-btn { margin: 0; color: var(--label-2); }

@@ -2532,7 +2532,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v124"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v125"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -20926,7 +20926,31 @@ document.body.append(h("div", { id: "sheets" })); // 小窓の入れ物（部品
 const Glass = GlassKit({ root: "#app", title: ".adm-page>h1,.desk-bar .desk-title,.large-title", pane: glassSel(".glass-on", GLASS_PANE), text: glassSel(".glass-on", GLASS_TEXT), light: ".pb-stat,.tile", tap: GLASS_TAP });
 const GlassSheet = GlassKit({ root: "#sheets", title: ".sheet-title", pane: glassSel(".sheet-body.glass-on", GLASS_PANE), text: glassSel(".sheet-body.glass-on", GLASS_TEXT), light: ".pb-stat,.tile", tap: GLASS_TAP, open: false });
 // 中身を入れ替える直前に呼ぶ。入れ替えと update() は、同じ処理の中で続けて行う（分けると、描き直した分がもう一度動く）
+// v125 スマホ・タブレットでは使わない：この動きは中身を約0.5秒隠すので、小さな画面・黒い背景では「一瞬消えた」ように見える。
+// 代わりに、枠と文字を最初の1コマから出しておき（文字はうすく）、左上から順に文字をはっきり出す
+const touchOnly = window.matchMedia("(max-width: 1099px), (pointer: coarse)");
+const TEXT_IN = { from: .14, spread: 420, ms: 240, max: 200 }; // はじめの濃さ・左上から右下までの時間差・1つの長さ・一度に動かす数
+function textIn(root) {
+  if (!root?.isConnected || document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const W = innerWidth, H = innerHeight, list = [];
+  const walk = (el) => { // 文字を直に持つ、いちばん外側の要素を集める
+    for (const x of el.children) {
+      if (list.length >= TEXT_IN.max) return;
+      const own = x.matches("input, select, textarea, svg, img, canvas") || [...x.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+      if (!own) { walk(x); continue; }
+      const r = x.getBoundingClientRect();
+      if (r.width && r.height && r.bottom > 0 && r.top < H) list.push({ x, r });
+    }
+  };
+  walk(root);
+  if (!list.length) return;
+  const top = Math.max(0, Math.min(...list.map((p) => p.r.top)));
+  const plan = list.map(({ x, r }) => ({ x, to: getComputedStyle(x).opacity, // 時間差は、下へいくほど・右へいくほど大きい
+    delay: TEXT_IN.spread * (.8 * Math.max(0, r.top - top) / Math.max(1, H - top) + .2 * Math.min(1, Math.max(0, r.left) / W)) }));
+  for (const { x, to, delay } of plan) x.animate([{ opacity: to * TEXT_IN.from }, { opacity: to }], { delay, duration: TEXT_IN.ms, easing: "ease-out", fill: "backwards" });
+}
 function glassIn(...els) {
+  if (touchOnly.matches) { queueMicrotask(() => els.forEach(textIn)); return; } // 入れ替えと update() が済んだあと、画面に描かれる前に始める
   for (const x of document.querySelectorAll(".glass-on")) if (!els.includes(x)) x.classList.remove("glass-on");
   for (const el of els) el.classList.add("glass-on");
   if (!els.length) return;
@@ -21019,8 +21043,13 @@ function statusBar() {
   return h("div", { class: "status", hidden: true });
 }
 
+let statusFrom = performance.now(), statusT = 0;
+document.addEventListener("visibilitychange", () => { if (!document.hidden) statusFrom = performance.now(); });
 function paintStatus(status) {
-  const offline = !navigator.onLine || Object.values(S.meta).some((m) => m.cache);
+  // 開いた直後・画面に戻った直後は、サーバーの確認が済むまで必ず「端末の保存分」になる。そこで帯を出すと中身が上下に動くので、4秒待つ
+  const settling = performance.now() - statusFrom < 4000;
+  if (settling) { clearTimeout(statusT); statusT = setTimeout(() => scheduleRender("status"), 4100 - (performance.now() - statusFrom)); }
+  const offline = !navigator.onLine || (!settling && Object.values(S.meta).some((m) => m.cache));
   const pending = Object.values(S.meta).some((m) => m.pending);
   status.hidden = !offline && !pending;
   const long = pending ? "未送信の変更があります。電波が戻ると自動で送信されます。" : "オフライン — 最後に受信した内容を表示しています";
@@ -21137,7 +21166,7 @@ function paintSheet() {
         h("div", { class: "sheet-body" }, S.sheet.view.el)));
     const body = backdrop.querySelector(".sheet-body");
     body.classList.add("glass-on");
-    GlassSheet.go();
+    if (touchOnly.matches) queueMicrotask(() => textIn(body)); else GlassSheet.go();
     document.getElementById("sheets").append(backdrop);
     setTimeout(() => body.classList.remove("glass-on"), 0); // あとから届いた分は動かさない（glassIn と同じ）
   }
@@ -21338,7 +21367,9 @@ function buildDesktopShell(tabs) {
 function refreshButton(kind = "nav") {
   return h("button", { class: kind === "desk" ? "desk-btn desk-refresh" : "nav-gear nav-refresh", title: "更新", "aria-label": "更新", onclick: (e) => refreshApp(e.currentTarget) }, icon("refresh"));
 }
+let wantReload = false; // 更新ボタンを押した
 async function refreshApp(btn) {
+  wantReload = true;
   btn?.classList.add("spinning");
   try {
     const reg = await navigator.serviceWorker?.getRegistration?.();
@@ -21347,6 +21378,15 @@ async function refreshApp(btn) {
     if (reg?.installing || reg?.waiting) { setTimeout(() => location.reload(), 4000); return; }
   } catch { /* 確認できなくても読み直す */ }
   location.reload();
+}
+
+// v125 新しい版が入ったことを、画面の下に小さく知らせる（押したら読み直す。× で閉じても、次に開いたときは新しい版になる）
+function showNewVersion() {
+  if (document.querySelector(".new-ver")) return;
+  const bar = h("div", { class: "new-ver", role: "status" },
+    h("button", { type: "button", class: "new-ver-go", onclick: () => location.reload() }, icon("refresh"), "新しい版があります。押すと更新"),
+    h("button", { type: "button", class: "icon-btn", "aria-label": "閉じる", onclick: () => bar.remove() }, icon("xmark")));
+  document.body.append(bar);
 }
 
 // 参加者のスマホ：タブを使わず1ページにまとめる。上部のボタンで各セクションへ移動する
@@ -21450,7 +21490,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v124"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v125"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;
@@ -21539,8 +21579,9 @@ function render(kinds) {
   // 開いていた画面（設定など）は組み立て直したあとでもう一度開く
   let reopen = null;
   if (shell && shell.noPoints !== noPoints()) { reopen = (S.sheet ?? deskSideCurrent)?.key ?? null; shell = null; }
-  // 開いた直後は、旅行の設定が届いてから組み立てる（先に出すと、種類が分かった時点で画面を作り直すことになる）。届かなければ 1.2 秒で進む
-  if (!shell && !shellPid && !inLobby() && !S.meta.config) {
+  // 開いた直後は、最初のデータ（設定・お知らせ・チームなど。ふつうは端末の保存分ですぐ届く）がそろってから組み立てる。
+  // 先に出すと、「まだありません」が一瞬出てから入れ替わったり、画面を作り直したりする。そろわなければ 1.2 秒で進む
+  if (!shell && !shellPid && [...subs.keys()].some((k) => !S.meta[k] && !S.listenErr[k])) {
     bootAt ||= performance.now();
     if (performance.now() - bootAt < 1200) {
       if (!$app.querySelector(".splash")) $app.replaceChildren(h("div", { class: "splash" }, h("div", { class: "spinner" })));
@@ -21588,6 +21629,8 @@ if ("serviceWorker" in navigator && !USE_EMULATOR) {
   let reloaded = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!hadController || reloaded) return;
+    // 中身が出たあとに読み直すと、画面が一度消える。出る前か、更新ボタンを押したときだけすぐ読み直し、それ以外は知らせるだけにする
+    if (document.documentElement.classList.contains("g-ready") && !wantReload) { showNewVersion(); return; }
     reloaded = true;
     location.reload();
   });
