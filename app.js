@@ -1161,6 +1161,8 @@ const ICONS = {
   copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>',
   grip: '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="2.6"/>',
   more: '<path d="M5.5 12h.01M12 12h.01M18.5 12h.01" stroke-width="3"/>',
+  cols2: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M12 5v14"/>',
+  rows2: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 12h17"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   dup: '<path d="m7 12.5 5-5 5 5"/><path d="m7 18 5-5 5 5"/>',
   hand: '<path d="M8.5 12.5V6.8a1.4 1.4 0 0 1 2.8 0v4.7M11.3 11.2V5.4a1.4 1.4 0 0 1 2.8 0v5.8M14.1 11.2V6.8a1.4 1.4 0 0 1 2.8 0v6.7a6.3 6.3 0 0 1-6.3 6.3h-.4a6 6 0 0 1-4.7-2.3l-2.2-2.9a1.4 1.4 0 0 1 2.2-1.7l1.7 2V9.2a1.4 1.4 0 0 1 2.8 0"/>',
@@ -2530,7 +2532,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v122"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v123"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -17747,7 +17749,7 @@ function gProgressEl(g, showSecret, selfIn = false) {
     // v99 「完了：A・B ／ まだ：C」の文でも出す
     h("p", { class: "gp-acts-txt" }, h("span", null, h("b", null, "完了："), done ? gNames(p.rows.filter((r) => r.done).map((r) => r.u)) : "—"), h("span", { class: "gp-acts-sep" }, " ／ "),
       h("span", { class: done === n ? "" : "gp-acts-wait" }, h("b", null, "まだ："), done === n ? "なし" : gNames(p.rows.filter((r) => !r.done).map((r) => r.u)))),
-    p.secret && done && !selfIn ? h("p", { class: "gp-acts-note" }, showSecret ? "投票先は「答えを隠す」で隠せます。" : "だれに入れたかは、下の「答えを見る」を押すと出ます。") : null);
+    p.secret && done && !selfIn ? h("p", { class: "gp-acts-note" }, showSecret ? "投票先は「答えを隠す」で隠せます。" : "だれに入れたかは、「答えを表示」を押すと出ます。") : null);
 }
 // v114 管理者の操作盤：遊ぶ人ごとに「状態・秘密（役職・お題・NGワード・数字・手札）・いまの操作・これまでの操作・チップ」を1つにまとめる。
 // 秘密と投票先は「答えを表示」を押している間だけ出す（管理者も遊んでいるゲームでは出さない）
@@ -17785,6 +17787,14 @@ function gBoardChips(g, u) {
   if (g.kind === "bj" && g.bj) { const st = g.bj, bet = bjHandsOf(st, u).reduce((a, k) => a + (st.hands[k].bet ?? 0), 0); return `${st.chips?.[u] ?? 0}${bet ? `（BET ${bet}）` : ""}`; }
   if (g.kind === "rl" && g.rl) return String(g.rl.chips?.[u] ?? 0);
   return null;
+}
+// v123 いまの人数と進み具合（数字の箱）
+function gpStats(g) {
+  const p = gActProgress(g), n = g.players?.length ?? 0;
+  const out = g.kind === "wolf" ? n - (g.alive ?? g.players).length : g.kind === "ng" ? g.players.filter((u) => ngOut(g, u)).length : null;
+  const done = p && !p.turn ? p.rows.filter((r) => r.done).length : null;
+  return pbStats([out != null ? [g.kind === "ng" ? "残り" : "生存", n - out, ` / ${n}人`] : ["遊ぶ人", n, "人"],
+    done != null ? [`${p.label}：済み`, done, ` / ${p.rows.length}人`, done === p.rows.length ? "ok" : "warn"] : null].filter(Boolean));
 }
 function gBoardEl(g, showSecret, meIn) {
   const p = gActProgress(g);
@@ -19453,6 +19463,7 @@ function gamesAdmin() {
   const demoBtn = h("button", { class: "btn-small game-demo-btn" }, icon("play"), "デモプレイ（自分＋CPU）");
   const setup = h("div", { class: "game-setup" },
     h("div", { class: "group-header standalone" }, "新しいゲーム"), h("div", { class: "seg-wrap" }, kind), desc,
+    h("div", { class: "gs-cols" },
     group("遊ぶ人", [h("div", { class: "cell seat-cell join-cell" }, joinMode), h("div", { class: "cell pick-cell" }, players.el), h("div", { class: "cell lobby-cell" }, lobbyBox), h("div", { class: "cell busy-cell" }, busyBtn), field("自分（管理者）も遊ぶ", selfPlay),
       h("p", { class: "cell-sub self-note" }, "オンにすると、あなたも1人の参加者として遊びます。役職・お題・数字・手札・だれに投票したかは、管理者の画面にも出しません。進める・戻す・時間を止める・増やすはできます。NGワードを人ごとに決めるときも、あなたの分はランダムです（ワード人狼で言葉を自分で決めると、あなたにも分かります）。ポイントは使えません。")],
       "ゲームは、遊ぶ人を分ければいくつでも同時に進められます（進行中のゲームは、管理者の画面の上で切り替えられます）。ほかのゲームで遊んでいる人を選ぶと、その人のスマホは新しいゲームに切り替わります。"),
@@ -19461,7 +19472,8 @@ function gamesAdmin() {
     group("参加者へのログ（これまでの出来事）", [logBox], "ログ（LOG）は「〜さんが処刑されました」など、これまでに起きたことの記録です。はじめは管理者だけに表示され、「全員に表示」にすると選んだ項目だけが参加者のスマホの「ログを見る」から見られます。いまの場面・やること・残り時間は、この設定に関係なく全員のスマホに出ます。"),
     group("観戦", [field("遊ばない人も観戦できる", watchT)], WATCH_NOTE),
     group("テスト用", [field("履歴を残さない（ためしに動かすとき）", noLogT)], "オンにすると、終わっても「履歴」に記録を残さず、ゲームのデータも終わってから10分で片付けます。動画編集の時刻表にも出ません。ポイントの反映は、この設定とは別に動きます（テストでは「使うポイント」を「使わない」にしてください）。"),
-    err, start,
+    ),
+    h("div", { class: "gs-foot" }, err, start),
     h("div", { class: "game-demo" }, demoBtn, h("p", { class: "cell-sub" }, "いま選んでいるゲームを、自分と CPU だけでためせます。この端末の中だけで動き、参加者の画面・記録・ポイントには出ません。")));
   const list = h("div");
   const panel = h("div");
@@ -19665,40 +19677,42 @@ function gamesAdmin() {
       g.demo ? null : gSwitchBar(g),
       meIn ? h("div", { class: "gp-selfplay" }, h("div", null, h("b", null, "あなたも遊んでいます"), h("small", null, "役職・答え・手札・投票先は、この画面にも出しません。進める・戻す・時間の操作はここと自分の画面の両方でできます。")),
         h("button", { class: "btn-filled", onclick: () => { GV.play = g.id; GV.hidden.delete(`${g.id}:false`); GV.hidden.delete(`${g.id}:true`); paintGameLive(); } }, icon("people"), "自分の画面で遊ぶ")) : null,
-      // v114 PC では3列（左：進行と場面の操作・中：テーブルと操作盤・右：結果とログと設定）。スマホは縦に並べる
-      h("div", { class: "gp-cols" },
-        h("div", { class: "gp-col a" },
+      // v123 PC の広い画面では、左に進行の操作、右は上段に全員の状態・下段にログと設定（それぞれの中でスクロールし、画面全体は1枚に収まる）。スマホは縦に並べる
+      h("div", { class: `gp-cols${isCardKind(g.kind) ? " cards" : ""}` },
+        h("div", { class: "gp-rail gp-scroll" },
           h("div", { class: "gp-head" }, h("h2", null, g.title), h("span", { class: `gp-phase${gLive(g) ? " live" : ""}${GA.pk !== phaseKey(g) ? " pop" : ""}` }, gPhaseText(g)), gTimer(g)),
           h("p", { class: `gl-prompt${g.phase === "ended" ? " gp-final" : ""}` }, gPrompt(g)),
-          !isCardKind(g.kind) && g.opts?.auto && gLive(g) ? h("div", { class: "gp-auto" }, icon("play"), "自動の司会がオンです。管理者の端末（この操作用の画面か、表示用画面）のどれか1台でアプリを開いたままにしてください（すべて閉じると進行が止まります）。") : null,
-          gPtCard(g),
-          g.kind === "rl" && rlLottery(g) && gLive(g) ? h("div", { class: "gp-auto" }, icon("play"), "管理者の端末が進行役です。この操作用の画面か表示用画面のどれか1台で、終わるまでアプリを開いたままにしてください（すべて閉じると進行が止まります）。")
-          : isCardKind(g.kind) && gLive(g) ? h("div", { class: "gp-auto" }, icon("play"), cardManual(g.opts)
-            ? "あなた（管理者）がディーラーです。下の「ディーラーの操作」のボタンで、配る・カードを開ける・次の回へ を進めてください。参加者のヒット・スタンドなどはこの端末が反映するので、この操作用の画面か表示用画面のどれか1台で、終わるまでアプリを開いたままにしてください。"
-            : "管理者の端末がディーラー（進行役）です。この操作用の画面か表示用画面のどれか1台で、終わるまでアプリを開いたままにしてください（すべて閉じると進行が止まります）。") : null,
-          (g.kind === "ng" || g.kind === "word") && gLive(g) ? ngTopicBox(g) : null,
+          gpStats(g),
+          next ? h("div", { class: "gp-next" }, next) : null,
           isCardKind(g.kind) && cardManual(g.opts) && gLive(g) ? cardDealerBox(g) : null,
-          h("div", { class: "gp-actions" }, next,
+          gLive(g) || gameCanUndo(g) ? h("div", { class: "gp-scene" }, h("b", null, "場面と時間"), gameCtlBar(g)) : null,
+          h("div", { class: "gp-actions" },
             h("button", { class: "btn-small", onclick: () => openGameStage(g) }, icon("arrows"), "表示用画面を開く（PC・全画面）"),
             h("button", { class: `btn-small${GSPEAK.on ? " on" : ""}`, onclick: () => { GSPEAK.on = !GSPEAK.on; if (GSPEAK.on) gameSpeak("読み上げをオンにしました"); else window.speechSynthesis?.cancel(); scheduleRender(); } }, GSPEAK.on ? "読み上げ：オン" : "読み上げ：オフ")),
-          gLive(g) ? h("p", { class: "gp-two" }, icon("arrows"), g.demo ? "デモはこの端末の中だけで動くので、表示用画面もこの端末で開きます（閉じるとこの画面に戻ります）。"
+          (g.kind === "ng" || g.kind === "word") && gLive(g) ? ngTopicBox(g) : null,
+          gPtCard(g),
+          keptFold("gp-help", "この画面の使い方", h("div", { class: "gp-help" },
+            !isCardKind(g.kind) && g.opts?.auto && gLive(g) ? h("div", { class: "gp-auto" }, icon("play"), "自動の司会がオンです。管理者の端末（この操作用の画面か、表示用画面）のどれか1台でアプリを開いたままにしてください（すべて閉じると進行が止まります）。") : null,
+            g.kind === "rl" && rlLottery(g) && gLive(g) ? h("div", { class: "gp-auto" }, icon("play"), "管理者の端末が進行役です。この操作用の画面か表示用画面のどれか1台で、終わるまでアプリを開いたままにしてください（すべて閉じると進行が止まります）。")
+          : isCardKind(g.kind) && gLive(g) ? h("div", { class: "gp-auto" }, icon("play"), cardManual(g.opts)
+            ? "あなた（管理者）がディーラーです。「ディーラーの操作」のボタンで、配る・カードを開ける・次の回へ を進めてください。参加者のヒット・スタンドなどはこの端末が反映するので、この操作用の画面か表示用画面のどれか1台で、終わるまでアプリを開いたままにしてください。"
+            : "管理者の端末がディーラー（進行役）です。この操作用の画面か表示用画面のどれか1台で、終わるまでアプリを開いたままにしてください（すべて閉じると進行が止まります）。") : null,
+            gLive(g) ? h("p", { class: "gp-two" }, icon("arrows"), g.demo ? "デモはこの端末の中だけで動くので、表示用画面もこの端末で開きます（閉じるとこの画面に戻ります）。"
             : "表示用（みんなに見せる画面）と操作用（この画面）は別の画面です。PC で「表示用画面を開く」を押してプロジェクターやテレビに映し、進行はスマホのこの画面で操作できます（PC とスマホの両方に管理者でログイン）。表示用画面には操作ボタンは出ません。") : null,
-          gLive(g) || gameCanUndo(g) ? group("場面の操作", [h("div", { class: "cell" }, gameCtlBar(g))], GAME_CTL_NOTE) : null,
-        ),
-        h("div", { class: "gp-col b" },
-          isCardKind(g.kind) ? h("div", { class: "gl-card" }, g.kind === "bj" ? bjTable(g) : g.kind === "rl" ? rlTable(g, "a") : dfgTable(g)) : null,
-          gBoardEl(g, GA.showAns, meIn),
-          g.kind === "num" && g.phase === "rank" ? group("みんなの順位表（小さい順）", [h("div", { class: "cell" }, numBoardEl(g))]) : null,
-        ),
-        h("div", { class: "gp-col c" },
-          gRevealList(g), numHistCard(g),
-          group("参加者へのログ（これまでの出来事）", [logPubEditor(g.kind, () => S.games.get(g.id)?.logPub, (v) => setLogPub(g, v))], "「〜さんが処刑されました」など、これまでに起きたことを参加者が見られるかどうかです。選んだ分だけ参加者のスマホの「ログを見る」に出て、ゲーム中に変えてもすぐ反映されます。いまの場面・やること・残り時間は、この設定に関係なく全員のスマホに出ます。管理者には下の「進行」に全部出ます。"),
+            h("p", null, GAME_CTL_NOTE)), false)),
+        h("div", { class: "gp-upper" },
+          isCardKind(g.kind) ? h("div", { class: "gl-card gp-scroll gp-table" }, g.kind === "bj" ? bjTable(g) : g.kind === "rl" ? rlTable(g, "a") : dfgTable(g)) : null,
+          h("div", { class: "gp-scroll gp-board" }, gBoardEl(g, GA.showAns, meIn),
+            g.kind === "num" && g.phase === "rank" ? group("みんなの順位表（小さい順）", [h("div", { class: "cell" }, numBoardEl(g))]) : null)),
+        h("div", { class: "gp-lower" },
+          h("section", { class: "gp-box" }, h("h3", null, "進行の記録"), h("div", { class: "gp-scroll" }, gLogList(g))),
+          (() => { const xs = [gRevealList(g), numHistCard(g)].filter(Boolean); return xs.length ? h("section", { class: "gp-box" }, h("h3", null, "結果と答え"), h("div", { class: "gp-scroll" }, xs)) : null; })(),
+          h("section", { class: "gp-box" }, h("h3", null, "参加者への見せ方"), h("div", { class: "gp-scroll" },
+          group("参加者へのログ（これまでの出来事）", [logPubEditor(g.kind, () => S.games.get(g.id)?.logPub, (v) => setLogPub(g, v))], "「〜さんが処刑されました」など、これまでに起きたことを参加者が見られるかどうかです。選んだ分だけ参加者のスマホの「ログを見る」に出て、ゲーム中に変えてもすぐ反映されます。いまの場面・やること・残り時間は、この設定に関係なく全員のスマホに出ます。管理者には「進行の記録」に全部出ます。"),
           g.demo ? null : group("観戦", [field("遊ばない人も観戦できる", (() => { const t = toggle(!!g.watch); t.addEventListener("change", () => guard(null, () => updateDoc(D("games", g.id), { watch: t.checked }))); return t; })())], WATCH_NOTE),
-          h("div", { class: "group-header standalone" }, "進行"), h("div", { class: "gl-card" }, gLogList(g)),
-          h("div", { class: "gp-actions" },
+          h("div", { class: "gp-actions gp-end" },
             gLive(g) ? (() => { const b = h("button", { class: "text-btn destructive" }, "ゲームを終える（答えを公開）"); b.addEventListener("click", () => { if (confirm("ゲームを終えて、全員に答えを公開しますか？")) gameGo(g, gameForceEnd, b); }); return b; })() : null,
-            g.demo ? null : h("button", { class: "text-btn destructive", onclick: () => { if (confirm(`「${g.title}」を削除しますか？（記録も消えます）`)) guard(null, async () => { await deleteGame(g); GA.open = null; toast("削除しました"); }); } }, "削除")),
-        )));
+            g.demo ? null : h("button", { class: "text-btn destructive", onclick: () => { if (confirm(`「${g.title}」を削除しますか？（記録も消えます）`)) guard(null, async () => { await deleteGame(g); GA.open = null; toast("削除しました"); }); } }, "削除")))))));
   }
 
   return {
@@ -19710,11 +19724,11 @@ function gamesAdmin() {
       paintOpts();
       const open = GA.open ? S.games.get(GA.open) : null;
       if (GA.open && !open && !S.meta.games?.pending) GA.open = null;
-      const colY = [...panel.querySelectorAll(".gp-col")].map((c) => c.scrollTop); // v114 3列の中のスクロール位置を保つ
+      const colY = [...panel.querySelectorAll(".gp-scroll")].map((c) => c.scrollTop); // 欄ごとのスクロール位置を保つ
       setKids(panel, open ? gamePanel(open) : null);
-      panel.querySelectorAll(".gp-col").forEach((c, k) => { c.scrollTop = colY[k] ?? 0; });
+      panel.querySelectorAll(".gp-scroll").forEach((c, k) => { c.scrollTop = colY[k] ?? 0; });
       list.hidden = setup.hidden = !!open;
-      if ((open?.id ?? null) !== lastOpen) { lastOpen = open?.id ?? null; vtIn(open ? panel : setup); if (!open) vtIn(list); }
+      if ((open?.id ?? null) !== lastOpen) { lastOpen = open?.id ?? null; const m = el.closest(".adm-main"); if (m) m.scrollTop = 0; vtIn(open ? panel : setup); if (!open) vtIn(list); }
       if (open) return;
       const gs = sortedGames();
       const live = gs.filter(gLive), done = gs.filter((g) => !gLive(g));
@@ -20904,7 +20918,7 @@ function GlassKit(o){
 
 // v122 このアプリでの使い方。動かすのは画面の切り替えだけ（選ぶ・保存・並べ替えなどの描き直しでは glassIn を呼ばない）
 //   切り替わった区画に .glass-on を付けて、その中だけを動かす（旅行名やまとめなど、変わっていない所は動かさない）
-const GLASS_PANE = ".group-body,.card,.stat,.hero,.tile,.plan-now,.ms-now,.pb-stat,.pb-tray,.pb-col,.pb-add,.tb-quick,.map-box,.chat-msgs";
+const GLASS_PANE = ".group-body,.card,.stat,.hero,.tile,.plan-now,.ms-now,.pb-stat,.pb-tray,.pb-col,.pb-add,.tb-quick,.map-box,.chat-msgs,.gp-rail,.gp-table,.gp-board,.gp-box";
 const GLASS_TEXT = ".group-header,.group-footer,.large-title,.section-title,.side-head,.empty,.set-bar,.tb-head,.tb-note,.tb-tools,.pb-hint,.fold>summary,.note-section-head,.chat-composer,h1:not(.large-title),.btn-filled,.tb-del,.alloc-kind";
 const glassSel = (scope, list) => list.split(",").map((x) => `${scope} ${x}`).join(",");
 const GLASS_TAP = ".adm-item,.tabbar button,.nav-gear,.desk-btn,.jump button,.plan-now,.ms-now,.ongoing-row,.profile-row,.todo-banner,.side-head .text-btn";
@@ -20912,10 +20926,10 @@ document.body.append(h("div", { id: "sheets" })); // 小窓の入れ物（部品
 const Glass = GlassKit({ root: "#app", title: ".adm-page>h1,.desk-bar .desk-title,.large-title", pane: glassSel(".glass-on", GLASS_PANE), text: glassSel(".glass-on", GLASS_TEXT), light: ".pb-stat,.tile", tap: GLASS_TAP });
 const GlassSheet = GlassKit({ root: "#sheets", title: ".sheet-title", pane: glassSel(".sheet-body", GLASS_PANE), text: glassSel(".sheet-body", GLASS_TEXT), light: ".pb-stat,.tile", tap: GLASS_TAP, open: false });
 // 中身を入れ替える直前に呼ぶ。入れ替えと update() は、同じ処理の中で続けて行う（分けると、描き直した分がもう一度動く）
-function glassIn(el) {
-  for (const x of document.querySelectorAll(".glass-on")) if (x !== el) x.classList.remove("glass-on");
-  el.classList.add("glass-on");
-  Glass.go();
+function glassIn(...els) {
+  for (const x of document.querySelectorAll(".glass-on")) if (!els.includes(x)) x.classList.remove("glass-on");
+  for (const el of els) el.classList.add("glass-on");
+  if (els.length) Glass.go();
 }
 
 const desktopQuery = window.matchMedia("(min-width: 1100px)");
@@ -21073,6 +21087,7 @@ function buildMobileShell(allTabs) {
 const DESK_SIDE_KEYS = new Set(["plan", "mission", "points", "money", "videos", "archives", "checklist", "chat", "settings", "quiz", "allocs"]);
 // PC で右の欄に出している画面（位置・クイズ・チャットだけが変わったときに、そこだけ描き直すため）
 let deskSideCurrent = null; // { key, view } | null
+let deskSideSecond = null; // 管理者の PC で、2つ目の欄に出している画面
 let deskSideOpen = null; // buildDesktopShell・buildAdminDesktop が設定する（右の欄に出したら true を返す）
 function openSheet(tab) {
   if (tab.page) return tab.page();
@@ -21126,35 +21141,58 @@ const ADMIN_NAV = [
 ];
 // 切り替えても作り直さない画面（書きかけのお知らせや、選んでいるチーム表が消えないように）
 const ADMIN_KEEP = new Set(["home", "assign", "members", "team", "allocs", "points", "notes"]);
-const ADMIN_WIDE = new Set(["home", "team", "allocs", "map"]); // 横幅いっぱいに使う画面
+const ADMIN_WIDE = new Set(["home", "team", "allocs", "map", "quiz"]); // 横幅いっぱいに使う画面
+const splitQuery = window.matchMedia("(min-width: 1500px)"); // 2画面にできる大きさ
+splitQuery.addEventListener("change", () => scheduleRender());
 function buildAdminDesktop(tabs) {
   const known = new Set(ADMIN_NAV.flatMap(([, ks]) => ks));
   const groups = [...ADMIN_NAV.map(([label, ks]) => [label, ks.map((k) => tabs.find((t) => t.key === k)).filter(Boolean)]), ["その他", tabs.filter((t) => !known.has(t.key))]].filter(([, ts]) => ts.length);
   const title = profileSwitcher("desk-title");
   const status = statusBar();
   const nav = h("nav", { class: "adm-nav", "aria-label": "管理メニュー" }, groups.map(([label, ts]) => h("div", { class: "adm-group" }, label ? h("div", { class: "adm-label" }, label) : null,
-    ts.map((t) => h("button", { type: "button", class: "adm-item", "data-sheet": t.key, onclick: () => openSheet(t) }, icon(t.icon), h("span", { class: "adm-t" }, t.label))))));
+    ts.map((t) => h("button", { type: "button", class: "adm-item", "data-sheet": t.key, title: t.label, onclick: () => openSheet(t) }, icon(t.icon), h("span", { class: "adm-t" }, t.label))))));
   const ask = pushBanner();
   const heading = h("h1");
   const body = h("div", { class: "side-view" });
   const page = h("div", { class: "adm-page" }, heading, body);
+  // v123 大きな画面では、管理画面を2つ同時に出せる（左右または上下。選んだ形は、この端末に覚えておく）
+  let split = { mode: "", key: "" };
+  try { split = { ...split, ...JSON.parse(localStorage.getItem("admSplit") ?? "{}") }; } catch {}
+  const saveSplit = () => { try { localStorage.setItem("admSplit", JSON.stringify(split)); } catch {} };
+  const splitBtn = h("button", { type: "button", class: "adm-item adm-splitbtn", title: "2画面で表示", onclick: () => { split.mode = split.mode ? "" : "cols"; saveSplit(); scheduleRender(); } }, icon("cols2"), h("span", { class: "adm-t" }, "2画面で表示"));
+  const pick2 = h("select", { class: "inline-select", "aria-label": "2つ目の画面" });
+  pick2.addEventListener("change", () => { split.key = pick2.value; saveSplit(); scheduleRender(); });
+  const turnBtn = h("button", { type: "button", class: "pill", onclick: () => { split.mode = split.mode === "cols" ? "rows" : "cols"; saveSplit(); scheduleRender(); } });
+  const body2 = h("div", { class: "side-view" });
+  const page2 = h("div", { class: "adm-page" }, h("div", { class: "adm-head2" }, pick2, turnBtn,
+    h("button", { type: "button", class: "icon-btn", "aria-label": "2つ目の画面を閉じる", title: "2つ目の画面を閉じる", onclick: () => { split.mode = ""; saveSplit(); scheduleRender(); } }, icon("xmark"))), body2);
+  const main2 = h("section", { class: "adm-main adm-second", hidden: true, "aria-label": "2つ目の画面" }, page2);
   const main = h("main", { class: "adm-main" }, h("div", { class: "desk-ask" }, ask.el), page);
   const root = h("div", { class: "desk adm" },
     h("aside", { class: "adm-side" },
       h("div", { class: "adm-brand" }, h("img", { class: "desk-icon", src: "icon-192.png", alt: "" }), title),
       nav,
-      h("div", { class: "adm-foot" }, status, h("div", { class: "adm-who" }, h("span", { class: "badge static" }, adminName(S.user.email)), refreshButton("desk")))),
-    main);
+      h("div", { class: "adm-foot" }, splitBtn, status, h("div", { class: "adm-who" }, h("span", { class: "badge static" }, adminName(S.user.email)), refreshButton("desk")))),
+    main, main2);
+  // 欄の大きさで並べ方を変える（2画面のときは、画面の幅ではなく欄の幅で決まる）
+  const sizer = new ResizeObserver((es) => { for (const { target: t, contentRect: r } of es) {
+    const low = r.width >= 1100 && r.height >= 380 && r.height < 620; // 上下に並べたとき（横に長い欄）
+    t.classList.toggle("pane-w", low);
+    t.classList.toggle("pane-l", low || r.width >= 840 && r.height >= 620);
+  } });
+  sizer.observe(main); sizer.observe(main2);
   const kept = new Map();
   let cur = null, view = null, mounted = null;
+  let cur2 = null, view2 = null, mounted2 = null;
+  const viewFor = (t) => { const v = kept.get(t.key) ?? t.view({ withTitle: false }); if (ADMIN_KEEP.has(t.key)) kept.set(t.key, v); return v; };
+  const leave = (t, v) => { if (t && !ADMIN_KEEP.has(t.key)) v.destroy?.(); };
   function go(t) {
     if (cur?.key === t.key) { main.scrollTo({ top: 0, behavior: "smooth" }); return; }
     closeSheet();
-    if (cur && !ADMIN_KEEP.has(cur.key)) view.destroy?.();
-    cur = t;
-    view = kept.get(t.key) ?? t.view({ withTitle: false });
-    if (ADMIN_KEEP.has(t.key)) kept.set(t.key, view);
-    deskSideCurrent = { key: t.key, view }; // 位置・クイズ・チャットだけが変わったときに、そこだけ描き直すため
+    if (cur2?.key === t.key) { // 2つ目に出ている画面を選んだら、左右を入れ替える
+      [cur, view, cur2, view2] = [cur2, view2, cur, view];
+      if (tabs.includes(cur2)) { split.key = cur2.key; saveSplit(); }
+    } else { leave(cur, view); cur = t; view = viewFor(t); }
     if (tabs.includes(t)) S.tab = t.key;
     for (const b of nav.querySelectorAll(".adm-item")) {
       const on = b.dataset.sheet === t.key;
@@ -21163,15 +21201,46 @@ function buildAdminDesktop(tabs) {
     }
     scheduleRender();
   }
+  // 2つ目に何を出すか（1つ目と同じものは出さない）
+  function settleSecond() {
+    const on = !!split.mode && splitQuery.matches;
+    const can = tabs.filter((t) => !t.page && t.key !== cur.key);
+    const want = on ? can.find((t) => t.key === split.key) ?? can.find((t) => t.key === "team") ?? can[0] : null;
+    if (want?.key !== cur2?.key) { leave(cur2, view2); cur2 = want ?? null; view2 = want ? viewFor(want) : null; }
+    // 位置・クイズ・チャットだけが変わったときに、そこだけ描き直すため
+    deskSideCurrent = { key: cur.key, view };
+    deskSideSecond = cur2 ? { key: cur2.key, view: view2 } : null;
+    main2.hidden = !cur2;
+    root.classList.toggle("split-cols", !!cur2 && split.mode === "cols");
+    root.classList.toggle("split-rows", !!cur2 && split.mode === "rows");
+    splitBtn.hidden = !splitQuery.matches;
+    splitBtn.classList.toggle("on", !!cur2);
+    if (!cur2) return;
+    fillSelect(pick2, can.map((t) => ({ value: t.key, label: t.label })), null);
+    pick2.value = cur2.key;
+    setKids(turnBtn, icon(split.mode === "cols" ? "rows2" : "cols2"), split.mode === "cols" ? "上下に並べる" : "左右に並べる");
+  }
   // 選んだ画面を出す（update の中で、中身の更新と続けて行う）
   function mount() {
-    mounted = view;
-    glassIn(page);
-    heading.textContent = cur.label;
-    main.dataset.page = cur.key;
-    main.classList.toggle("wide", ADMIN_WIDE.has(cur.key));
-    body.replaceChildren(view.el);
-    main.scrollTop = 0;
+    const a = mounted !== view, b = !!view2 && mounted2 !== view2;
+    if (!view2) { mounted2 = null; body2.replaceChildren(); }
+    if (!a && !b) return;
+    mounted = view; mounted2 = view2;
+    // 上下に並べたときの上の欄は動かさない（枠が下の欄にはみ出すため）
+    glassIn(...[a && split.mode !== "rows" || a && !view2 ? page : null, b ? page2 : null].filter(Boolean));
+    if (a) {
+      heading.textContent = cur.label;
+      main.dataset.page = cur.key;
+      main.classList.toggle("wide", ADMIN_WIDE.has(cur.key));
+      body.replaceChildren(view.el);
+      main.scrollTop = 0;
+    }
+    if (b) {
+      main2.dataset.page = cur2.key;
+      main2.classList.toggle("wide", ADMIN_WIDE.has(cur2.key));
+      body2.replaceChildren(view2.el);
+      main2.scrollTop = 0;
+    }
   }
   deskSideOpen = (t) => { go(t); return true; };
   go(tabs.find((t) => t.key === S.tab && !t.page) ?? tabs[0]);
@@ -21181,8 +21250,10 @@ function buildAdminDesktop(tabs) {
       title.paint();
       paintStatus(status);
       ask.update();
-      if (mounted !== view) mount();
+      settleSecond();
+      mount();
       view.update();
+      view2?.update();
       paintSheet();
     },
   };
@@ -21364,7 +21435,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v122"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v123"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;
@@ -21411,7 +21482,7 @@ function render(kinds) {
   if (!S.authReady) return;
   // 位置・クイズだけが変わったときは、開いている小窓とクイズの画面だけ描き直す
   if (kinds && !kinds.has("all") && shell && S.user) {
-    for (const open of [S.sheet, deskSideCurrent]) { // 小窓と、PC の右の欄
+    for (const open of [S.sheet, deskSideCurrent, deskSideSecond]) { // 小窓と、PC の右の欄
       if (open && ((kinds.has("loc") && open.key === "map") || ((kinds.has("quiz") || kinds.has("game")) && open.key === "quiz") || (kinds.has("chat") && open.key === "chat"))) open.view.update();
     }
     shell.partial?.(kinds); // v107 タブ・欄に置いたクイズ・チャット
@@ -21455,7 +21526,8 @@ function render(kinds) {
     closeSheet();
     deskSideOpen = null;
     deskSideCurrent?.view.destroy?.();
-    deskSideCurrent = null;
+    deskSideSecond?.view.destroy?.();
+    deskSideCurrent = deskSideSecond = null;
     const lobby = inLobby();
     const adminTabs = withoutPoints(lobby ? LOBBY_ADMIN_TABS : ADMIN_TABS);
     if (desktopQuery.matches) shell = S.isAdmin ? buildAdminDesktop(adminTabs) : buildDesktopShell(withoutPoints(lobby ? LOBBY_MEMBER_TABS : MEMBER_TABS));
