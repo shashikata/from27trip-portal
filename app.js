@@ -2532,7 +2532,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v123"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v124"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -20919,17 +20919,21 @@ function GlassKit(o){
 // v122 このアプリでの使い方。動かすのは画面の切り替えだけ（選ぶ・保存・並べ替えなどの描き直しでは glassIn を呼ばない）
 //   切り替わった区画に .glass-on を付けて、その中だけを動かす（旅行名やまとめなど、変わっていない所は動かさない）
 const GLASS_PANE = ".group-body,.card,.stat,.hero,.tile,.plan-now,.ms-now,.pb-stat,.pb-tray,.pb-col,.pb-add,.tb-quick,.map-box,.chat-msgs,.gp-rail,.gp-table,.gp-board,.gp-box";
-const GLASS_TEXT = ".group-header,.group-footer,.large-title,.section-title,.side-head,.empty,.set-bar,.tb-head,.tb-note,.tb-tools,.pb-hint,.fold>summary,.note-section-head,.chat-composer,h1:not(.large-title),.btn-filled,.tb-del,.alloc-kind";
+const GLASS_TEXT = ".group-header,.sub-title,.seg-wrap,.note-empty,.chat-new,.btn-small.ghost,.owner-lock-note,.group-footer,.large-title,.section-title,.side-head,.empty,.set-bar,.tb-head,.tb-note,.tb-tools,.pb-hint,.fold>summary,.note-section-head,.chat-composer,h1:not(.large-title),.btn-filled,.tb-del,.alloc-kind";
 const glassSel = (scope, list) => list.split(",").map((x) => `${scope} ${x}`).join(",");
 const GLASS_TAP = ".adm-item,.tabbar button,.nav-gear,.desk-btn,.jump button,.plan-now,.ms-now,.ongoing-row,.profile-row,.todo-banner,.side-head .text-btn";
 document.body.append(h("div", { id: "sheets" })); // 小窓の入れ物（部品は、ずっとある箱を見張る）
 const Glass = GlassKit({ root: "#app", title: ".adm-page>h1,.desk-bar .desk-title,.large-title", pane: glassSel(".glass-on", GLASS_PANE), text: glassSel(".glass-on", GLASS_TEXT), light: ".pb-stat,.tile", tap: GLASS_TAP });
-const GlassSheet = GlassKit({ root: "#sheets", title: ".sheet-title", pane: glassSel(".sheet-body", GLASS_PANE), text: glassSel(".sheet-body", GLASS_TEXT), light: ".pb-stat,.tile", tap: GLASS_TAP, open: false });
+const GlassSheet = GlassKit({ root: "#sheets", title: ".sheet-title", pane: glassSel(".sheet-body.glass-on", GLASS_PANE), text: glassSel(".sheet-body.glass-on", GLASS_TEXT), light: ".pb-stat,.tile", tap: GLASS_TAP, open: false });
 // 中身を入れ替える直前に呼ぶ。入れ替えと update() は、同じ処理の中で続けて行う（分けると、描き直した分がもう一度動く）
 function glassIn(...els) {
   for (const x of document.querySelectorAll(".glass-on")) if (!els.includes(x)) x.classList.remove("glass-on");
   for (const el of els) el.classList.add("glass-on");
-  if (els.length) Glass.go();
+  if (!els.length) return;
+  Glass.go();
+  // 動かすのは、入れ替えた瞬間に入った中身だけ。印を残すと、直後に届いたデータの描き直しで、
+  // 出ていた中身がもう一度隠れてすりガラスから出直す（部品は始まってから 2.5 秒間、新しい中身を待つため）
+  setTimeout(() => { for (const el of els) el.classList.remove("glass-on"); }, 0);
 }
 
 const desktopQuery = window.matchMedia("(min-width: 1100px)");
@@ -20939,6 +20943,12 @@ let shell = null;
 let renderQueued = false;
 
 let renderKinds = new Set();
+// 最初の画面（ログイン・旅行を選ぶ・使えません の画面も含む）を描いた直後に、index.html の「隠しておく」を外す。
+// 描くのと同じ処理の中で呼ぶ（間に待ち時間を入れると、中身が一瞬見える）。読み込み中の印だけのときは、まだ外さない
+function markReady() {
+  const r = document.documentElement;
+  if (!r.classList.contains("g-ready") && !$app.querySelector(".splash")) r.classList.add("g-ready");
+}
 function scheduleRender(kind = "all") {
   renderKinds.add(kind);
   if (renderQueued) return;
@@ -20947,8 +20957,9 @@ function scheduleRender(kind = "all") {
     renderQueued = false;
     const kinds = renderKinds;
     renderKinds = new Set();
-    if (PERF) { const t0 = performance.now(); render(kinds); PERF.renderMs += performance.now() - t0; const k = kinds.has("all") ? "all" : [...kinds].sort().join("+"); PERF.renders[k] = (PERF.renders[k] ?? 0) + 1; return; }
+    if (PERF) { const t0 = performance.now(); render(kinds); PERF.renderMs += performance.now() - t0; const k = kinds.has("all") ? "all" : [...kinds].sort().join("+"); PERF.renders[k] = (PERF.renders[k] ?? 0) + 1; markReady(); return; }
     render(kinds);
+    markReady();
   });
 }
 
@@ -20963,7 +20974,7 @@ function meChip() {
     el.replaceChildren(
       ...(S.config.locShare ? [h("span", { class: `me-loc${LOC.error ? " err" : ""}`, title: LOC.error ? "位置を取得できていません" : "位置を共有中" }, icon("locate"))] : []),
       ...teams.map((t) => h("span", { class: "me-team", title: teamName(t.id) }, dot(t.color), t.name)),
-      noPoints() ? null : h("span", { class: "me-points" }, points, h("small", null, "pt")),
+      ...(noPoints() ? [] : [h("span", { class: "me-points" }, points, h("small", null, "pt"))]),
     );
   };
   return el;
@@ -21072,7 +21083,7 @@ function buildMobileShell(allTabs) {
       }
       if (!this.view) {
         this.view = tab.view();
-        glassIn(main);
+        if (this.quiet) this.quiet = false; else glassIn(main);
         main.replaceChildren(this.view.el);
       }
       this.view.update();
@@ -21124,8 +21135,11 @@ function paintSheet() {
           h("div", { class: "sheet-title" }, S.sheet.title),
           h("button", { class: "text-btn", onclick: closeSheet }, "閉じる")),
         h("div", { class: "sheet-body" }, S.sheet.view.el)));
+    const body = backdrop.querySelector(".sheet-body");
+    body.classList.add("glass-on");
     GlassSheet.go();
     document.getElementById("sheets").append(backdrop);
+    setTimeout(() => body.classList.remove("glass-on"), 0); // あとから届いた分は動かさない（glassIn と同じ）
   }
   S.sheet.view.update();
 }
@@ -21227,7 +21241,8 @@ function buildAdminDesktop(tabs) {
     if (!a && !b) return;
     mounted = view; mounted2 = view2;
     // 上下に並べたときの上の欄は動かさない（枠が下の欄にはみ出すため）
-    glassIn(...[a && split.mode !== "rows" || a && !view2 ? page : null, b ? page2 : null].filter(Boolean));
+    if (root.isConnected && shell?.quiet) shell.quiet = false;
+    else glassIn(...[a && split.mode !== "rows" || a && !view2 ? page : null, b ? page2 : null].filter(Boolean));
     if (a) {
       heading.textContent = cur.label;
       main.dataset.page = cur.key;
@@ -21435,7 +21450,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v123"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v124"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;
@@ -21477,6 +21492,7 @@ function paintMapButtons() {
   for (const b of document.querySelectorAll("[data-sheet=map]")) b.hidden = !mapAllowed();
 }
 
+let shellPid = null, bootAt = 0; // いまの画面がどの旅行のものか／最初の画面を待ち始めた時刻
 function render(kinds) {
   if (ptPending) setTimeout(maybeClaimPt, 0);
   if (!S.authReady) return;
@@ -21496,6 +21512,7 @@ function render(kinds) {
   }
   if (!S.user) {
     shell = null;
+    shellPid = null;
     closeSheet();
     if (!document.querySelector("[data-view=login]")) $app.replaceChildren(loginView());
     return;
@@ -21522,6 +21539,15 @@ function render(kinds) {
   // 開いていた画面（設定など）は組み立て直したあとでもう一度開く
   let reopen = null;
   if (shell && shell.noPoints !== noPoints()) { reopen = (S.sheet ?? deskSideCurrent)?.key ?? null; shell = null; }
+  // 開いた直後は、旅行の設定が届いてから組み立てる（先に出すと、種類が分かった時点で画面を作り直すことになる）。届かなければ 1.2 秒で進む
+  if (!shell && !shellPid && !inLobby() && !S.meta.config) {
+    bootAt ||= performance.now();
+    if (performance.now() - bootAt < 1200) {
+      if (!$app.querySelector(".splash")) $app.replaceChildren(h("div", { class: "splash" }, h("div", { class: "spinner" })));
+      setTimeout(scheduleRender, 1250);
+      return;
+    }
+  }
   if (!shell) {
     closeSheet();
     deskSideOpen = null;
@@ -21533,7 +21559,10 @@ function render(kinds) {
     if (desktopQuery.matches) shell = S.isAdmin ? buildAdminDesktop(adminTabs) : buildDesktopShell(withoutPoints(lobby ? LOBBY_MEMBER_TABS : MEMBER_TABS));
     else shell = S.isAdmin ? buildMobileShell(adminTabs) : buildMemberPageShell();
     shell.noPoints = noPoints();
-    glassIn(shell.root.querySelector("main"));
+    // 同じ旅行の組み立て直し（設定が変わった・画面の幅が変わった）では動かさない。出ていた中身がもう一度隠れるため
+    if (shellPid !== S.pid) glassIn(shell.root.querySelector("main"));
+    else shell.quiet = true;
+    shellPid = S.pid;
     $app.replaceChildren(shell.root);
     const again = reopen && reopen !== "points" ? (S.isAdmin ? (lobby ? LOBBY_ADMIN_TABS : ADMIN_TABS) : (lobby ? LOBBY_MEMBER_TABS : MEMBER_TABS)).find((t) => t.key === reopen) : null;
     if (again) openSheet(again);

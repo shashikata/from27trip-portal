@@ -13,6 +13,8 @@
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="stylesheet" href="style.css">
+  <!-- 動きの JS が読まれる前に中身が一瞬出るのを防ぐ。最初の画面を描いた直後に app.js が g-ready を付ける（付かなくても 2.6 秒で出る） -->
+  <style>@media (prefers-reduced-motion:no-preference){@supports (clip-path:circle(1px at 0 0)){html:not(.g-ready) #app{animation:g-pre 2.6s step-end both}}}@keyframes g-pre{from{opacity:0}to{opacity:1}}</style>
 </head>
 <body>
   <div id="app"><div class="splash">読み込み中…</div></div>
