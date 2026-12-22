@@ -2530,7 +2530,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v121"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v122"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -20792,6 +20792,132 @@ const ADMIN_TABS = [
   { key: "settings", icon: "gear", label: "設定", view: settingsView, sheet: true },
 ];
 
+// ---------------------------------------------------------------- 画面の切り替えの動き（ガラス）
+// 部品の元は、ほかのアプリと共通の glass_kit.js。中身は変えない（直すときは元の部品と一緒に）
+/* ==== glass_kit v1 ==== 画面の切り替えのガラスの動き（2026-12-22。授業DB の glass.js を、どのアプリでも使える 1 つの部品にしたもの）
+   押した所（無ければ見出し）からすりガラスの枠が広がり、着く少し前から中身が左から右へ出る。文字だけの所は、ふわっと飛び出す。
+   使い方：const Glass = GlassKit({root, title, pane, text, …}) を 1 回。画面を切り替える関数の先頭で Glass.go()。
+     go() のあと、root の中に中身が入った（または隠れていた区画が出た）瞬間に自動で始まる。読み込みを待つ画面でもそのままでよい
+   動かさないもの：go() を呼ばない描き替え（選ぶ・消す・続きの読み込み）・「視差効果を減らす」の設定・画面が隠れているとき
+   触る・キー・スクロールで、すぐ止まった画面になる。終わると何も残らない */
+function GlassKit(o){
+  const SPRING = "cubic-bezier(.16,1,.3,1)", SWEEP = "cubic-bezier(.45,0,.2,1)", CIRC = "cubic-bezier(.65,0,.25,1)";
+  const MOVE = 850, WIPE = 520, OPEN = 720, WAIT = 6000, MAX = o.max || 220;    // 速さは授業DB と同じ。MAX＝一度に動かす数の上限
+  const PANE = o.pane, TXT = o.text || "", LIGHT = o.light || "", BOX = o.box || {};
+  const $1 = s => document.querySelector(s), html = document.documentElement, root = $1(o.root), reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  const scroller = o.scroller ? $1(o.scroller) : null, scrollY0 = () => scroller ? scroller.scrollTop : scrollY;
+  let tap = null, armed = 0, first = o.open !== false, seen = new WeakSet(), live = [], y0 = 0, hushT = 0;
+  const css = `.glx{position:fixed;inset:0;z-index:60;pointer-events:none;contain:strict}
+.glx>i{position:absolute;display:block;box-sizing:border-box;transform-origin:0 0;border:1px solid rgba(127,127,127,.16);-webkit-backdrop-filter:blur(14px) saturate(1.4);backdrop-filter:blur(14px) saturate(1.4);box-shadow:0 1px 0 rgba(255,255,255,.35) inset,0 8px 24px rgba(0,0,0,.06)}
+.glx>i.c{-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:0 1px 0 rgba(255,255,255,.35) inset}`;
+  try{ const s = new CSSStyleSheet(); s.replaceSync(css); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; }   // CSP で <style> が止まるアプリでも入る
+  catch(e){ const s = document.createElement("style"); s.textContent = css; document.head.appendChild(s); }
+  const ok = () => !reduce.matches && !document.hidden && typeof Element.prototype.animate === "function";
+  const unhush = () => { clearTimeout(hushT); if(html.dataset.nav === "glass") delete html.dataset.nav; };
+  const hush = () => { html.dataset.nav = "glass"; clearTimeout(hushT); hushT = setTimeout(unhush, 2000); };   // 共通の動き（fuwa.js）を重ねない
+  const stop = () => { const l = live; live = []; l.forEach(f => f()); };
+  const off = () => { armed = 0; stop(); unhush(); };
+  const boxOf = el => { for(const k in BOX) if(el.matches(k)) return el.querySelector(BOX[k]) || el; return el; };
+  function origin(){
+    if(tap && performance.now() - tap.t < WAIT) return tap.r;
+    const t = $1(o.title), r = t ? t.getBoundingClientRect() : {left: 16, top: 16, width: 48, height: 32};
+    return {left: r.left, top: r.top, width: Math.max(r.width, 48), height: Math.max(r.height, 20)};
+  }
+  function view(){                                                    // 中身が見えている範囲（スクロールする箱があればその中）
+    const r = (scroller || root).getBoundingClientRect();
+    return {top: Math.max(r.top, 0), bottom: scroller ? Math.min(r.bottom, innerHeight) : innerHeight};
+  }
+  function collect(){                                                 // 見えている枠と文字（枠の中の枠・一度動かしたものは取らない）
+    const v = view(), out = [];
+    for(const el of root.querySelectorAll(TXT ? PANE + "," + TXT : PANE)){
+      if(out.length >= MAX) break;
+      if(seen.has(el) || el.parentElement.closest(PANE)) continue;
+      const box = boxOf(el), r = box.getBoundingClientRect();
+      if(!r.width || !r.height || r.bottom <= v.top || r.top >= v.bottom) continue;
+      seen.add(el);
+      out.push({el, box, r, txt: !el.matches(PANE), light: !!LIGHT && el.matches(LIGHT)});
+    }
+    return out;
+  }
+  function run(anims, end, extra){                                    // 始めて、終わったら必ず元に戻す（終わりの知らせが来なくても）
+    const as = anims.map(([el, k, t]) => el.animate(k, t)); y0 = scrollY0();
+    let over = false;
+    const done = () => { if(over) return; over = true; clearTimeout(t); as.forEach(a => a.cancel()); if(extra) extra.remove(); live = live.filter(x => x !== done); };
+    const t = setTimeout(done, end + 60); live.push(done);
+  }
+  function play(){
+    const list = collect(); if(!list.length) return false;
+    hush();
+    if(first){ first = false; armed = 0; circle(list); return false; }
+    const from = origin(), step = Math.min(24, 480 / list.length), anims = [], layer = document.createElement("div");
+    layer.className = "glx"; layer.setAttribute("aria-hidden", "true"); layer.dataset.nofuwa = "1";
+    const looks = list.map(p => { if(p.txt) return null; const s = getComputedStyle(p.box); return {bg: s.backgroundColor, rad: s.borderRadius}; });
+    let end = 0;
+    list.forEach((p, i) => {
+      const lag = Math.min(i * 22, 200), open = lag + MOVE * .5 + i * step, r = p.r;
+      if(p.txt){
+        anims.push([p.el, [{opacity: 0, transform: "scale(.96) translateY(6px)"}, {opacity: 1, transform: "none"}], {delay: open, duration: 460, easing: SPRING, fill: "backwards"}]);
+        end = Math.max(end, open + 460); return;
+      }
+      const g = document.createElement("i"); if(p.light) g.className = "c";                 // 枚数の多いもの（写真のコマ・行）は、ぼかしを掛けない
+      Object.assign(g.style, {left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px", borderRadius: looks[i].rad, backgroundColor: looks[i].bg});
+      layer.appendChild(g);
+      anims.push([g, [{transform: `translate(${from.left - r.left}px,${from.top - r.top}px) scale(${from.width / r.width},${from.height / r.height})`, opacity: .5}, {transform: "none", opacity: 1}], {delay: lag, duration: MOVE, easing: SPRING, fill: "both"}]);
+      anims.push([g, [{opacity: 1}, {opacity: 0}], {delay: open, duration: 160, fill: "forwards"}]);
+      anims.push([p.el, [{opacity: 0}, {opacity: 1}], {delay: open, duration: p.light ? 260 : 160, fill: "backwards"}]);
+      if(!p.light) anims.push([p.el, [{clipPath: "inset(-4px 100% -4px -4px)"}, {clipPath: "inset(-4px -4px -4px -4px)"}], {delay: open, duration: WIPE, easing: SWEEP, fill: "backwards"}]);
+      end = Math.max(end, open + WIPE);
+    });
+    document.body.appendChild(layer);
+    run(anims, end, layer);
+    return true;
+  }
+  function circle(list){                                              // アプリを開いたとき：見出しから円で広がる
+    const b = root.getBoundingClientRect(), t = origin(), h = Math.min(b.height, innerHeight * 1.5);
+    const x = t.left + 24 - b.left, y = t.top + t.height / 2 - b.top, R = Math.hypot(b.width, h + 80) + 60, step = Math.min(42, 420 / list.length);
+    const anims = [[root, [{clipPath: `circle(0px at ${x}px ${y}px)`}, {clipPath: `circle(${R}px at ${x}px ${y}px)`}], {duration: OPEN, easing: CIRC}]];
+    list.forEach((p, i) => anims.push([p.el, [{opacity: 0, transform: "translateY(10px)"}, {opacity: 1, transform: "none"}], {duration: 500, delay: OPEN * .35 + i * step, easing: SPRING, fill: "backwards"}]));
+    run(anims, OPEN * .35 + 420 + 500);
+  }
+  new MutationObserver(() => {
+    if(!armed) return;
+    if(performance.now() - armed > WAIT || !ok()){ armed = 0; return; }
+    if(play()) armed = Math.min(armed, performance.now() - WAIT + 2500);     // 始まったら、あとから届く分は 2.5 秒だけ待つ
+  }).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ["class", "hidden"]});
+  addEventListener("pointerdown", off, true);
+  addEventListener("keydown", off, true);
+  addEventListener("wheel", off, {capture: true, passive: true});
+  (scroller || window).addEventListener("scroll", () => { if(live.length && Math.abs(scrollY0() - y0) > 4) off(); }, {passive: true});
+  document.addEventListener("visibilitychange", () => { if(document.hidden) off(); });
+  addEventListener("click", e => {                                    // 押した場所を覚える（描き替えで消えても使える）
+    const b = e.target instanceof Element && o.tap && e.target.closest(o.tap); if(!b) return;
+    const r = boxOf(b).getBoundingClientRect();
+    tap = o.back && b.matches(o.back) ? null : {r: {left: r.left, top: r.top, width: r.width, height: r.height}, t: performance.now()};
+  }, true);
+  return {off, go(){
+    stop();
+    if(!ok()){ first = false; armed = 0; return; }
+    seen = new WeakSet(); armed = performance.now(); hush();
+  }};
+}
+/* ==== /glass_kit ==== */
+
+// v122 このアプリでの使い方。動かすのは画面の切り替えだけ（選ぶ・保存・並べ替えなどの描き直しでは glassIn を呼ばない）
+//   切り替わった区画に .glass-on を付けて、その中だけを動かす（旅行名やまとめなど、変わっていない所は動かさない）
+const GLASS_PANE = ".group-body,.card,.stat,.hero,.tile,.plan-now,.ms-now,.pb-stat,.pb-tray,.pb-col,.pb-add,.tb-quick,.map-box,.chat-msgs";
+const GLASS_TEXT = ".group-header,.group-footer,.large-title,.section-title,.side-head,.empty,.set-bar,.tb-head,.tb-note,.tb-tools,.pb-hint,.fold>summary,.note-section-head,.chat-composer,h1:not(.large-title),.btn-filled,.tb-del,.alloc-kind";
+const glassSel = (scope, list) => list.split(",").map((x) => `${scope} ${x}`).join(",");
+const GLASS_TAP = ".adm-item,.tabbar button,.nav-gear,.desk-btn,.jump button,.plan-now,.ms-now,.ongoing-row,.profile-row,.todo-banner,.side-head .text-btn";
+document.body.append(h("div", { id: "sheets" })); // 小窓の入れ物（部品は、ずっとある箱を見張る）
+const Glass = GlassKit({ root: "#app", title: ".adm-page>h1,.desk-bar .desk-title,.large-title", pane: glassSel(".glass-on", GLASS_PANE), text: glassSel(".glass-on", GLASS_TEXT), light: ".pb-stat,.tile", tap: GLASS_TAP });
+const GlassSheet = GlassKit({ root: "#sheets", title: ".sheet-title", pane: glassSel(".sheet-body", GLASS_PANE), text: glassSel(".sheet-body", GLASS_TEXT), light: ".pb-stat,.tile", tap: GLASS_TAP, open: false });
+// 中身を入れ替える直前に呼ぶ。入れ替えと update() は、同じ処理の中で続けて行う（分けると、描き直した分がもう一度動く）
+function glassIn(el) {
+  for (const x of document.querySelectorAll(".glass-on")) if (x !== el) x.classList.remove("glass-on");
+  el.classList.add("glass-on");
+  Glass.go();
+}
+
 const desktopQuery = window.matchMedia("(min-width: 1100px)");
 desktopQuery.addEventListener("change", () => { shell = null; S.sheet = null; scheduleRender(); });
 
@@ -20932,8 +21058,8 @@ function buildMobileShell(allTabs) {
       }
       if (!this.view) {
         this.view = tab.view();
+        glassIn(main);
         main.replaceChildren(this.view.el);
-        vtIn(this.view.el);
       }
       this.view.update();
       paintSheet();
@@ -20983,7 +21109,8 @@ function paintSheet() {
           h("div", { class: "sheet-title" }, S.sheet.title),
           h("button", { class: "text-btn", onclick: closeSheet }, "閉じる")),
         h("div", { class: "sheet-body" }, S.sheet.view.el)));
-    document.body.append(backdrop);
+    GlassSheet.go();
+    document.getElementById("sheets").append(backdrop);
   }
   S.sheet.view.update();
 }
@@ -21010,7 +21137,8 @@ function buildAdminDesktop(tabs) {
   const ask = pushBanner();
   const heading = h("h1");
   const body = h("div", { class: "side-view" });
-  const main = h("main", { class: "adm-main" }, h("div", { class: "desk-ask" }, ask.el), h("div", { class: "adm-page" }, heading, body));
+  const page = h("div", { class: "adm-page" }, heading, body);
+  const main = h("main", { class: "adm-main" }, h("div", { class: "desk-ask" }, ask.el), page);
   const root = h("div", { class: "desk adm" },
     h("aside", { class: "adm-side" },
       h("div", { class: "adm-brand" }, h("img", { class: "desk-icon", src: "icon-192.png", alt: "" }), title),
@@ -21018,7 +21146,7 @@ function buildAdminDesktop(tabs) {
       h("div", { class: "adm-foot" }, status, h("div", { class: "adm-who" }, h("span", { class: "badge static" }, adminName(S.user.email)), refreshButton("desk")))),
     main);
   const kept = new Map();
-  let cur = null, view = null;
+  let cur = null, view = null, mounted = null;
   function go(t) {
     if (cur?.key === t.key) { main.scrollTo({ top: 0, behavior: "smooth" }); return; }
     closeSheet();
@@ -21028,18 +21156,22 @@ function buildAdminDesktop(tabs) {
     if (ADMIN_KEEP.has(t.key)) kept.set(t.key, view);
     deskSideCurrent = { key: t.key, view }; // 位置・クイズ・チャットだけが変わったときに、そこだけ描き直すため
     if (tabs.includes(t)) S.tab = t.key;
-    heading.textContent = t.label;
-    main.dataset.page = t.key;
-    main.classList.toggle("wide", ADMIN_WIDE.has(t.key));
     for (const b of nav.querySelectorAll(".adm-item")) {
       const on = b.dataset.sheet === t.key;
       b.classList.toggle("on", on);
       if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
     }
-    body.replaceChildren(view.el);
-    vtIn(body);
-    main.scrollTop = 0;
     scheduleRender();
+  }
+  // 選んだ画面を出す（update の中で、中身の更新と続けて行う）
+  function mount() {
+    mounted = view;
+    glassIn(page);
+    heading.textContent = cur.label;
+    main.dataset.page = cur.key;
+    main.classList.toggle("wide", ADMIN_WIDE.has(cur.key));
+    body.replaceChildren(view.el);
+    main.scrollTop = 0;
   }
   deskSideOpen = (t) => { go(t); return true; };
   go(tabs.find((t) => t.key === S.tab && !t.page) ?? tabs[0]);
@@ -21049,6 +21181,7 @@ function buildAdminDesktop(tabs) {
       title.paint();
       paintStatus(status);
       ask.update();
+      if (mounted !== view) mount();
       view.update();
       paintSheet();
     },
@@ -21072,13 +21205,13 @@ function buildDesktopShell(tabs) {
   // 上部のボタンで選んだ画面は、右の2列（ポイント＋表・メモ）を1つの広い欄にして、そこに出す（確定前ページは一番右の欄）
   const sideIdx = panels.length - 1;
   const memberWide = panels.length >= 3 && panels.some((t) => t.key === "points");
-  let sideTab = null, sideView = null;
+  let sideTab = null, sideView = null, sidePending = false;
   const paintSide = () => {
     const sec = sections[sideIdx];
+    glassIn(sec);
     if (sideTab) setKids(sec, h("div", { class: "side-head" }, h("h2", null, sideTab.label),
       h("button", { class: "text-btn", onclick: () => showInSide(null) }, `${panels[sideIdx].label}に戻る`)), h("div", { class: "side-view" }, sideView.el));
     else setKids(sec, views[sideIdx].el);
-    vtIn(sec);
     sec.scrollTop = 0;
     grid.classList.toggle("member-side", !!sideTab && memberWide);
     root?.classList.toggle("side-money", !!sideTab && sideTab.key === "money");
@@ -21089,7 +21222,7 @@ function buildDesktopShell(tabs) {
     if (!t || sideTab?.key === t.key) { sideTab = null; sideView = null; } // もう一度押すと元に戻る
     else { closeSheet(); sideTab = t; sideView = t.view({ withTitle: false }); }
     deskSideCurrent = sideTab ? { key: sideTab.key, view: sideView } : null;
-    paintSide();
+    sidePending = true; // 入れ替えは update の中で、中身の更新と続けて行う
     scheduleRender();
   }
   // 地図は小窓に出す
@@ -21106,6 +21239,7 @@ function buildDesktopShell(tabs) {
       paintStatus(status);
       ask.update();
       chip?.paint();
+      if (sidePending) { sidePending = false; paintSide(); }
       views.forEach((v, i) => { if (i !== sideIdx || !sideTab) v.update(); });
       sideView?.update();
       payTop?.update();
@@ -21167,7 +21301,11 @@ function buildMemberPageShell() {
     const same = MEMBER_SEC.key === key && main.firstChild === secEls.get(key);
     MEMBER_SEC.key = key;
     for (const b of jump.querySelectorAll("button")) b.setAttribute("aria-selected", String(b.dataset.jump === key));
-    if (!same) { if (user) sections.find((x) => x.key === key)?.view.update(); main.replaceChildren(secEls.get(key)); vtIn(secEls.get(key)); paintChatBadges(); }
+    if (!same) {
+      if (main.firstChild) { glassIn(main); sections.find((x) => x.key === key)?.view.update(); }
+      main.replaceChildren(secEls.get(key));
+      paintChatBadges();
+    }
     if (user) {
       // 切り替えたら、ボタンの列が上に来る所まで戻す（下までスクロールしていても、新しい欄の頭から見える）
       const top = jump.getBoundingClientRect().top + window.scrollY - (header.getBoundingClientRect().height || 44);
@@ -21226,7 +21364,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v121"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v122"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;
@@ -21323,6 +21461,7 @@ function render(kinds) {
     if (desktopQuery.matches) shell = S.isAdmin ? buildAdminDesktop(adminTabs) : buildDesktopShell(withoutPoints(lobby ? LOBBY_MEMBER_TABS : MEMBER_TABS));
     else shell = S.isAdmin ? buildMobileShell(adminTabs) : buildMemberPageShell();
     shell.noPoints = noPoints();
+    glassIn(shell.root.querySelector("main"));
     $app.replaceChildren(shell.root);
     const again = reopen && reopen !== "points" ? (S.isAdmin ? (lobby ? LOBBY_ADMIN_TABS : ADMIN_TABS) : (lobby ? LOBBY_MEMBER_TABS : MEMBER_TABS)).find((t) => t.key === reopen) : null;
     if (again) openSheet(again);
