@@ -3,7 +3,7 @@
 この文書は、ほかの AI（コーディングアシスタント）がこのリポジトリの全体像をすぐつかめるように書いたものです。
 利用者向けの詳しい説明は `README.md`、作業のルールは `CLAUDE.md` にあります。**両方とも必ず読んでから作業してください。**
 
-最終更新：v120b（2026-12）
+最終更新：v121（2026-12）
 
 ---
 
@@ -39,7 +39,7 @@
 | `firestore.rules` | Firestore のアクセスルール（だれが何を読める・書けるか）。**セキュリティの要** |
 | `tests/rules.test.mjs` | ルールのテスト（`@firebase/rules-unit-testing`＋エミュレーター）。`cd tests && npm test` で実行 |
 | `tests/rules-result.json` | テスト結果の控え（テストを流すと書き換わる。コミットしないで元に戻す） |
-| `sw.js` | Service Worker。`const CACHE = "island-v120b"` が版の番号を兼ねる |
+| `sw.js` | Service Worker。`const CACHE = "island-v121"` が版の番号を兼ねる |
 | `push-worker/` | プッシュ通知・自動リマインドの Cloudflare Worker と設定手順 |
 | `vendor/pdfjs-3.11.174/` | PDF 表示用のライブラリ（手を入れない） |
 | `firebase.json` | エミュレーターの設定（auth 9099 / firestore 8080） |
@@ -72,7 +72,9 @@
 - **画面**：
   - ログイン → 参加者の画面（`MEMBER_TABS`）または管理者の画面（`ADMIN_TABS`）。
   - タブの定義（`key`・`icon`・`label`・`view` など）を足すとメニューに出る。
-  - `sheet: true` のタブは、スマホでは上のボタンから小窓で開き、PC では上のバーのボタンになる。
+  - `sheet: true` のタブは、スマホでは上のボタンから小窓で開き、参加者の PC では上のバーのボタンになる。
+  - **管理者の PC（v121〜）は `buildAdminDesktop`**：左の一覧（並びは `ADMIN_NAV`）＋右に1画面。`ADMIN_KEEP` の画面は切り替えても作り直さない。新しいタブを足したら `ADMIN_NAV` にも入れる（忘れると「その他」に出る）。
+  - **人を動かすボードは `peopleBoard`**（v121〜。チーム分け・部屋割り・車割りで共通）。`DRAG.on` の間は描き直さない。人やチームの操作の窓は `pmOpen` / `pmClose`。
   - `page:` のタブは全画面のページを開く（動画編集・自由帳）。
 - **機能ごとの区切り**：
   - 生活まわり：表・メモ、位置の共有と地図、旅行（プロファイル）の管理、参加者の情報

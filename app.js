@@ -758,6 +758,7 @@ function switchProfile(pid) {
   closeSheet();
   closeVideoPage();
   closeFreePage();
+  pmClose();
   unlistenAll();
   if (!S.isAdmin && LOC.watchId != null) { navigator.geolocation.clearWatch(LOC.watchId); LOC.watchId = null; LOC.lastSent = null; }
   resetProfileData();
@@ -857,6 +858,7 @@ onAuthStateChanged(auth, async (user) => {
   authBooting = false;
   // QRコードから開いたときは、先にそのアカウントでログインする（ログインし直すと、この関数がもう一度呼ばれる）
   if (qrLogin && await handleQrLogin(user)) return;
+  pmClose();
   closeFreePage(); // v120 ログアウト・アカウントの切り替えで、開いていた自由帳を閉じる
   unlistenAll();
   resetProfileData();
@@ -1071,14 +1073,24 @@ function setPublished(setId, published) {
   return b.commit();
 }
 
-// 表向きの所属を変える（スパイの本当のチームと同じになったら、スパイは解除される）
-function assignMember(uid, setId, teamId) {
+// 表向きの所属をまとめて変える。to：Map(uid → チームの id。null は未所属)（スパイの本当のチームと同じになったら、スパイは解除される）
+function assignTeams(setId, to) {
+  const published = !!S.sets.get(setId)?.published;
   const b = writeBatch(db);
-  membershipsOf((m) => m.uid === uid && m.setId === setId && !m.hidden && m.teamId !== teamId)
-    .forEach((m) => b.delete(D("memberships", m.id)));
-  if (teamId) {
-    b.set(D("memberships", `${teamId}_${uid}`), { teamId, uid, setId, published: !!S.sets.get(setId)?.published, hidden: false });
+  for (const [uid, teamId] of to) {
+    membershipsOf((m) => m.uid === uid && m.setId === setId && !m.hidden && m.teamId !== teamId).forEach((m) => b.delete(D("memberships", m.id)));
+    if (teamId) b.set(D("memberships", `${teamId}_${uid}`), { teamId, uid, setId, published, hidden: false });
   }
+  return b.commit();
+}
+// 振り分けを控えておいた状態（before：memberships の一覧。スパイの本当のチームも含む）に戻す。その間に消えたチームの分は戻さない
+function restoreTeams(setId, uids, before) {
+  const published = !!S.sets.get(setId)?.published;
+  const who = new Set(uids), keep = before.filter((m) => S.teams.has(m.teamId));
+  const ids = new Set(keep.map((m) => m.id));
+  const b = writeBatch(db);
+  membershipsOf((m) => m.setId === setId && who.has(m.uid) && !ids.has(m.id)).forEach((m) => b.delete(D("memberships", m.id)));
+  keep.forEach((m) => b.set(D("memberships", m.id), { teamId: m.teamId, uid: m.uid, setId, published, hidden: !!m.hidden }));
   return b.commit();
 }
 
@@ -1147,6 +1159,8 @@ const ICONS = {
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   xmark: '<path d="M7 7l10 10M17 7 7 17"/>',
   copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>',
+  grip: '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="2.6"/>',
+  more: '<path d="M5.5 12h.01M12 12h.01M18.5 12h.01" stroke-width="3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   dup: '<path d="m7 12.5 5-5 5 5"/><path d="m7 18 5-5 5 5"/>',
   hand: '<path d="M8.5 12.5V6.8a1.4 1.4 0 0 1 2.8 0v4.7M11.3 11.2V5.4a1.4 1.4 0 0 1 2.8 0v5.8M14.1 11.2V6.8a1.4 1.4 0 0 1 2.8 0v6.7a6.3 6.3 0 0 1-6.3 6.3h-.4a6 6 0 0 1-4.7-2.3l-2.2-2.9a1.4 1.4 0 0 1 2.2-1.7l1.7 2V9.2a1.4 1.4 0 0 1 2.8 0"/>',
@@ -1796,13 +1810,6 @@ function notesView({ admin = false, compact = false, withTitle = true } = {}) {
     el: h("div", null, withTitle ? sectionTitle("表・メモ", compact) : null, pub.el, priv.el),
     update() { pub.update(); priv.update(); },
   };
-}
-
-// 管理者 PC の4列目：表・メモ ＋ 参加者
-function adminSide() {
-  const notes = notesView({ admin: true });
-  const members = adminMembers({ withTitle: true });
-  return { el: h("div", { class: "side-default" }, h("div", null, notes.el), h("div", null, members.el)), update() { notes.update(); members.update(); } };
 }
 
 // ---------------------------------------------------------------- 位置の共有（参加者）
@@ -2523,7 +2530,7 @@ function settingsView({ withTitle = true } = {}) {
     }, group("パスワード", [field("現在", cur), field("新規", next), btn], "変更したパスワードは管理者にもわかりません。忘れないようにしてください。")),
     isOwnerAdmin() ? group("開発者向け", h("button", { class: "cell cell-button", onclick: openDevPage }, icon("list"), "ルールテストとアプリの構成を見る"), `${adminName(idToEmail(OWNER_ADMIN || "admin1"))}だけに表示しています。`) : null,
     diag.el,
-    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v120b"),
+    group(null, h("button", { class: "cell cell-button destructive", onclick: () => { if (confirm("ログアウトしますか？")) signOut(auth); } }, "ログアウト"), "バージョン v121"),
   );
   let built = false;
   const locGroupsBox = locGroupsEditor();
@@ -2795,6 +2802,7 @@ function adminAnnouncements() {
   }
 
   const form = h("form", {
+    class: "ann-form",
     onsubmit: (e) => {
       e.preventDefault();
       if (scope.value === "each") return postEach();
@@ -2839,7 +2847,7 @@ function adminAnnouncements() {
 
   const ongoing = adminOngoing();
   const plan = inLobby() ? null : planNowCard(); // v113 しおり（押すと編集）
-  const el = h("div", null, largeTitle("お知らせ"), plan?.el, ongoing.el, form, h("div", { class: "group-header standalone" }, "投稿済み"), list);
+  const el = h("div", { class: "ann-admin" }, largeTitle("お知らせ"), plan?.el, ongoing.el, form, h("div", { class: "ann-posted" }, h("div", { class: "group-header standalone" }, "投稿済み"), list));
   return {
     el,
     update() {
@@ -4726,6 +4734,240 @@ function openMatch(id) {
   return el;
 }
 
+// ---------------------------------------------------------------- v121 人をドラッグで動かすボード（チーム分け・部屋割り・車割りで共通）
+// 左（スマホは上）に「まだ決まっていない人」、右に行き先の列。カードを動かして移す。
+//   マウス：そのままドラッグ／指：長押ししてから動かす（つまみ ⠿ はすぐ動く）／押すだけ：詳しい操作（キーボードは Enter）
+// 動かしている間は描き直さない（ほかの管理者の変更が届いても、つかんでいるカードが消えないように）。離したら描き直す
+const DRAG = { on: false };
+
+// 小さな操作の窓（人・チームの操作）。小窓（.sheet）の上にも重ねて出せる
+let pmClose = () => {};
+function pmOpen(title, ...kids) {
+  pmClose();
+  const back = document.activeElement;
+  const box = h("div", { class: "pm", role: "dialog", "aria-modal": "true", tabindex: "-1" },
+    h("div", { class: "pm-head" }, h("div", { class: "pm-title" }, title), h("button", { type: "button", class: "icon-btn", "aria-label": "閉じる", onclick: () => pmClose() }, icon("xmark"))),
+    h("div", { class: "pm-body" }, kids));
+  const root = h("div", { class: "pm-back", onclick: (e) => { if (e.target === root) pmClose(); } }, box);
+  const key = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); pmClose(); } }; // 下の小窓まで閉じないように止める
+  window.addEventListener("keydown", key, true);
+  pmClose = () => {
+    pmClose = () => {};
+    window.removeEventListener("keydown", key, true);
+    root.remove();
+    if (back?.isConnected) back.focus?.({ preventScroll: true });
+  };
+  document.body.append(root);
+  box.focus({ preventScroll: true });
+}
+const pmLabel = (text) => h("div", { class: "pm-label" }, text);
+// 行き先のボタンの並び
+const pmDests = (dests, cur, go) => h("div", { class: "pm-dests" }, dests.map((d) =>
+  h("button", { type: "button", class: `pm-dest${d.id === cur ? " on" : ""}`, style: d.color ? `--c:${d.color}` : null, "aria-pressed": String(d.id === cur), disabled: d.id === cur, onclick: () => { pmClose(); go(d.id); } },
+    d.color ? dot(d.color) : null, h("span", null, d.name), d.note ? h("small", null, d.note) : null)));
+
+// 名前の頭文字のアイコン（参加者カラーを付けていれば、その色）
+const pbAvatar = (uid) => h("span", { class: `pb-av${pColor(uid) ? " on" : ""}`, style: pcVars(uid), "aria-hidden": "true" }, [...memberName(uid)][0] ?? "?");
+
+function peopleBoard({ noneLabel, zoneOf, column, chipSub, chipTags, chipClass, onMove, onTap }) {
+  const sel = new Set();
+  let multi = false, zones = [], none = [], landed = new Set(), P = null, undoTimer = 0;
+  const trayN = h("span", { class: "pb-n" });
+  const trayList = h("div", { class: "pb-list" });
+  const tray = h("section", { class: "pb-tray", "data-drop": "", "aria-label": noneLabel }, h("div", { class: "pb-tray-head" }, h("b", null, noneLabel), trayN), trayList);
+  const cols = h("div", { class: "pb-cols" });
+  const selBar = h("div", { class: "pb-selbar", hidden: true });
+  const undoBar = h("div", { class: "pb-undo", role: "status", hidden: true });
+  const multiBtn = h("button", { type: "button", class: "pill pb-multi", "aria-pressed": "false", onclick: () => setMulti(!multi) }, icon("check"), "複数選ぶ");
+  const el = h("div", { class: "pb" },
+    h("p", { class: "pb-hint" }, h("span", { class: "for-mouse" }, "カードをドラッグして移します。押すと、役職などの操作が出ます。"), h("span", { class: "for-touch" }, "カードを長押しして動かします。押すと、移動先や役職の操作が出ます。")),
+    selBar, h("div", { class: "pb-body" }, tray, cols), undoBar);
+
+  const nameOfZone = (id) => (id ? zones.find((z) => z.id === id)?.name ?? "" : noneLabel);
+  function setMulti(v) {
+    multi = v;
+    if (!v) sel.clear();
+    multiBtn.setAttribute("aria-pressed", String(v));
+    multiBtn.classList.toggle("on", v);
+    paint();
+  }
+  function showUndo(text, fn) {
+    clearTimeout(undoTimer);
+    const hide = () => { clearTimeout(undoTimer); undoBar.hidden = true; undoBar.replaceChildren(); };
+    setKids(undoBar, h("span", null, text), h("button", { type: "button", onclick: () => { hide(); fn(); } }, "元に戻す"));
+    undoBar.hidden = false;
+    undoTimer = setTimeout(hide, 8000);
+  }
+  // to：行き先の id（null は「まだ」に戻す）
+  function move(uids, to) {
+    const todo = uids.filter((u) => (zoneOf(u) ?? null) !== to);
+    if (!todo.length) return;
+    const undo = onMove(todo, to);
+    if (!undo) return; // 確認で「キャンセル」を押したとき
+    landed = new Set(todo);
+    if (multi) sel.clear();
+    showUndo(`${todo.length === 1 ? memberName(todo[0]) : `${todo.length}人`} を「${nameOfZone(to)}」に移しました`, undo);
+    scheduleRender();
+  }
+
+  const chip = (uid) => {
+    const on = sel.has(uid);
+    return h("div", { class: `pb-chip${on ? " sel" : ""}${landed.has(uid) ? " landed" : ""} ${chipClass?.(uid) ?? ""}`, "data-uid": uid, role: "button", tabindex: "0", "aria-pressed": multi ? String(on) : null, title: memberName(uid) },
+      multi ? h("span", { class: "pb-check", "aria-hidden": "true" }, on ? icon("check") : null) : h("span", { class: "pb-grip", "aria-hidden": "true" }, icon("grip")),
+      pbAvatar(uid), h("span", { class: "pb-cm" }, h("b", null, memberName(uid)), chipSub?.(uid)), chipTags?.(uid));
+  };
+  function paint() {
+    if (DRAG.on) return;
+    trayN.textContent = `${none.length}人`;
+    tray.classList.toggle("done", !none.length);
+    setKids(trayList, none.length ? none.map(chip) : h("div", { class: "pb-empty" }, icon("check"), "全員決まりました"));
+    keyedList(cols, zones, (z) => {
+      const c = column(z);
+      const list = h("div", { class: "pb-list" });
+      return { ...c, list, el: h("section", { class: "pb-col", "data-drop": z.id }, c.head, list, c.foot) };
+    }, (row, z) => {
+      row.el.style.setProperty("--c", z.color || "var(--label-3)");
+      row.el.setAttribute("aria-label", z.name);
+      row.patch(z);
+      setKids(row.list, z.uids.length ? z.uids.map(chip) : h("div", { class: "pb-empty" }, "ここに置く"));
+    });
+    selBar.hidden = !multi;
+    if (multi) setKids(selBar, h("b", null, sel.size ? `${sel.size}人を選択中` : "移す人を押して選んでください"),
+      sel.size ? h("span", { class: "pb-sel-to" }, "移す先", zones.map((z) => h("button", { type: "button", class: "pill", onclick: () => move([...sel], z.id) }, z.color ? dot(z.color) : null, z.name)),
+        h("button", { type: "button", class: "pill", onclick: () => move([...sel], null) }, noneLabel)) : null,
+      h("button", { type: "button", class: "text-btn", onclick: () => setMulti(false) }, "終わる"));
+    landed = new Set();
+  }
+
+  // ---- 押す（詳しい操作・複数選ぶ）
+  const tap = (uid, add) => {
+    if (!multi && !add) return onTap(uid);
+    if (!multi) { multi = true; multiBtn.setAttribute("aria-pressed", "true"); multiBtn.classList.add("on"); }
+    if (sel.has(uid)) sel.delete(uid); else sel.add(uid);
+    paint();
+    el.querySelector(`.pb-chip[data-uid="${CSS.escape(uid)}"]`)?.focus({ preventScroll: true });
+  };
+  el.addEventListener("click", (e) => { const c = e.target.closest(".pb-chip"); if (c) tap(c.dataset.uid, e.ctrlKey || e.metaKey || e.shiftKey); });
+  el.addEventListener("keydown", (e) => {
+    if ((e.key !== "Enter" && e.key !== " ") || !e.target.classList?.contains("pb-chip")) return;
+    e.preventDefault();
+    tap(e.target.dataset.uid, false);
+  });
+
+  // ---- 動かす
+  const scrollerOf = () => {
+    for (let x = el.parentElement; x && x !== document.body; x = x.parentElement) if (/auto|scroll/.test(getComputedStyle(x).overflowY)) return x;
+    return document.scrollingElement;
+  };
+  const hit = () => {
+    const z = document.elementFromPoint(P.x, P.y)?.closest?.("[data-drop]");
+    const next = z && el.contains(z) ? z : null;
+    if (next === P.zone) return;
+    P.zone?.classList.remove("over");
+    P.zone = next;
+    next?.classList.add("over");
+  };
+  const place = () => { P.ghost.style.transform = `translate(${P.x - P.dx}px, ${P.y - P.dy}px) rotate(1.5deg)`; };
+  // 画面の上下の端に近づけたら、その向きへ自動で送る
+  const loop = () => {
+    if (!P?.ghost) return;
+    const s = P.scroller, page = s === document.scrollingElement;
+    const r = page ? { top: 0, bottom: innerHeight } : s.getBoundingClientRect();
+    const EDGE = 64;
+    const v = P.y < r.top + EDGE ? -(r.top + EDGE - P.y) : P.y > r.bottom - EDGE ? P.y - (r.bottom - EDGE) : 0;
+    if (v) { s.scrollTop += Math.max(-16, Math.min(16, v / 4)); hit(); }
+    P.raf = requestAnimationFrame(loop);
+  };
+  const lift = () => {
+    clearTimeout(P.timer);
+    DRAG.on = true;
+    P.uids = sel.has(P.uid) ? [...sel] : [P.uid];
+    const r = P.chip.getBoundingClientRect();
+    P.dx = P.x0 - r.left; P.dy = P.y0 - r.top;
+    const copy = P.chip.cloneNode(true);
+    copy.removeAttribute("tabindex");
+    P.ghost = h("div", { class: "pb-ghost", "aria-hidden": "true", style: `width:${r.width}px` }, copy, P.uids.length > 1 ? h("span", { class: "pb-ghost-n" }, `${P.uids.length}人`) : null);
+    document.body.append(P.ghost);
+    for (const c of el.querySelectorAll(".pb-chip")) c.classList.toggle("lifting", P.uids.includes(c.dataset.uid));
+    el.classList.add("dragging");
+    document.documentElement.classList.add("pb-dragging");
+    if (P.touch) navigator.vibrate?.(12);
+    P.scroller = scrollerOf();
+    place(); hit(); loop();
+  };
+  const onMoveEv = (e) => {
+    if (!P || e.pointerId !== P.id) return;
+    P.x = e.clientX; P.y = e.clientY;
+    if (!P.ghost) {
+      const far = Math.hypot(P.x - P.x0, P.y - P.y0);
+      if (P.touch && !P.grip) { if (far > 10) finish(false); return; } // 長押しの前に動いたら、画面を送る操作とみなす
+      if (far < 5) return;
+      return lift();
+    }
+    e.preventDefault();
+    place(); hit();
+  };
+  const onUp = (e) => { if (P && e.pointerId === P.id) finish(true); };
+  const onCancel = (e) => { if (P && e.pointerId === P.id) finish(false); };
+  const onKey = (e) => { if (e.key === "Escape" && P?.ghost) { e.preventDefault(); e.stopImmediatePropagation(); finish(false); } };
+  function finish(drop) {
+    const p = P;
+    P = null;
+    clearTimeout(p.timer);
+    cancelAnimationFrame(p.raf);
+    window.removeEventListener("pointermove", onMoveEv);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onCancel);
+    window.removeEventListener("keydown", onKey, true);
+    if (!p.ghost) return;
+    p.ghost.remove();
+    p.zone?.classList.remove("over");
+    el.classList.remove("dragging");
+    document.documentElement.classList.remove("pb-dragging");
+    for (const c of el.querySelectorAll(".pb-chip.lifting")) c.classList.remove("lifting");
+    DRAG.on = false;
+    // 離した直後の click で、詳しい操作が開かないようにする
+    const stop = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
+    window.addEventListener("click", stop, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener("click", stop, true), 80);
+    if (drop && p.zone) move(p.uids, p.zone.dataset.drop || null);
+    scheduleRender();
+  }
+  el.addEventListener("pointerdown", (e) => {
+    const c = e.target.closest(".pb-chip");
+    if (!c || P || DRAG.on || !e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
+    const touch = e.pointerType === "touch";
+    P = { id: e.pointerId, uid: c.dataset.uid, chip: c, touch, grip: !!e.target.closest(".pb-grip"), x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, zone: null, ghost: null, timer: 0, raf: 0 };
+    if (touch) P.timer = setTimeout(() => { if (!P || P.ghost) return; if (P.chip.isConnected) lift(); else finish(false); }, 260);
+    window.addEventListener("pointermove", onMoveEv, { passive: false });
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey, true);
+  });
+  el.addEventListener("touchmove", (e) => { if (DRAG.on && e.cancelable) e.preventDefault(); }, { passive: false }); // 動かしている間は画面を送らない
+  el.addEventListener("contextmenu", (e) => { if (P?.touch || DRAG.on) e.preventDefault(); }); // 長押しのメニューを出さない
+
+  return {
+    el, multiBtn, cols, move, showUndo,
+    update(nextZones, nextNone) {
+      if (DRAG.on) return;
+      zones = nextZones; none = nextNone;
+      const all = new Set([...none, ...zones.flatMap((z) => z.uids)]);
+      for (const u of sel) if (!all.has(u)) sel.delete(u);
+      paint();
+    },
+    reset() { sel.clear(); undoBar.hidden = true; if (multi) { multi = false; multiBtn.setAttribute("aria-pressed", "false"); multiBtn.classList.remove("on"); } },
+  };
+}
+// 数字の箱の列（ボードの上に出す）
+const pbStats = (rows) => h("div", { class: "pb-stats" }, rows.map(([k, v, unit, cls]) => h("div", { class: `pb-stat ${cls ?? ""}` }, h("span", null, k), h("b", null, v, h("small", null, unit)))));
+
+// 名前の入力欄を、離れるか Enter で保存する
+function saveOnLeave(input, save) {
+  input.addEventListener("change", () => { save(input.value.trim()); input.saved(); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); input.blur(); } });
+}
+
 function adminTeams({ withTitle = true } = {}) {
   const attrs = attrEditor();
   const futsal = futsalRosterEditor();
@@ -4733,28 +4975,24 @@ function adminTeams({ withTitle = true } = {}) {
   const balanceSel = h("select", { class: "inline-select", "aria-label": "偏らないようにする属性" });
   let setId = null;
   let justCreated = null; // 追加直後でまだ一覧に届いていないチーム表
+  let sig = null;
   const setBar = h("div", { class: "set-bar", role: "tablist" });
   const noSets = emptyState("flag", "チーム表がありません", "「チーム表を追加」で作成してください。");
-  const setName = editableInput({ "aria-label": "チーム表の名前" });
+  const setName = editableInput({ class: "plain tb-name", "aria-label": "チーム表の名前", maxlength: "40" });
+  saveOnLeave(setName, (v) => {
+    const cur = S.sets.get(setId)?.name;
+    if (!v) { setName.force(cur ?? ""); return; }
+    if (v !== cur) fire(updateDoc(D("teamSets", setId), { name: v }), "名前を保存しました");
+  });
   const publish = toggle();
-  const publishFooter = h("span");
-  const name = h("input", { type: "text", placeholder: "Aチーム", required: true });
-  const color = h("select", null, TEAM_COLORS.map((c) => h("option", { value: c.value }, c.label)));
-  const colorDot = dot(TEAM_COLORS[0].value);
-  color.addEventListener("change", () => colorDot.style.setProperty("--c", color.value));
-  const teamBody = h("div", { class: "group-body" });
-  const teamGroup = h("section", { class: "group" }, h("div", { class: "group-header" }, "チーム"), teamBody);
-  const assignBody = h("div", { class: "group-body" });
+  const publishText = h("b");
+  const publishNote = h("p", { class: "tb-note" });
+  const stats = h("div");
+  const quick = h("div", { class: "tb-quick" });
   const assignEmpty = emptyState("people", "まだ参加者がいません");
-  // スパイ
-  const spyWho = h("select", { "aria-label": "スパイにする人" });
-  const spyCover = h("select", { "aria-label": "参加先のチーム" });
-  const spyTrue = h("select", { "aria-label": "本当のチーム" });
   const spyList = h("div", { class: "group-body" });
-  // スパイにする人を選んだら、参加先にはその人の今のチームを入れておく
-  spyWho.addEventListener("change", () => { spyCover.value = teamOfIn(spyWho.value, setId) ?? ""; });
   const spyListGroup = h("section", { class: "group" }, h("div", { class: "group-header" }, "登録中のスパイ"), spyList,
-    h("div", { class: "group-footer" }, "本当のチームは、本人と管理者にしか見えません。"));
+    h("div", { class: "group-footer" }, "本当のチームは、本人と管理者にしか見えません。登録は、ボードの人を押して行います。"));
 
   publish.addEventListener("change", () => {
     const next = publish.checked;
@@ -4772,9 +5010,24 @@ function adminTeams({ withTitle = true } = {}) {
     fire(setDoc(ref, { name: `チーム表${n}`, order: Date.now(), published: false }), `チーム表${n} を追加しました`);
     setId = justCreated = ref.id;
     setName.force(`チーム表${n}`);
+    board.reset();
     scheduleRender();
   }
 
+  // ---- 振り分け（動かす・ランダム）。どれも、直前の状態に戻せるように控えてから書く
+  // to：Map(uid → チームの id。null は未所属)
+  function assign(to) {
+    const set = setId, before = membershipsOf((m) => m.setId === set && to.has(m.uid)).map((m) => ({ ...m }));
+    fire(assignTeams(set, to));
+    return () => fire(restoreTeams(set, [...to.keys()], before), "元に戻しました");
+  }
+  const shuffle = (xs) => {
+    for (let i = xs.length - 1; i > 0; i--) {
+      const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1);
+      [xs[i], xs[j]] = [xs[j], xs[i]];
+    }
+    return xs;
+  };
   function randomAssign() {
     const teams = teamsInSet(setId);
     const ms = sortedMembers();
@@ -4784,13 +5037,6 @@ function adminTeams({ withTitle = true } = {}) {
     const by = byPos ? { name: "ポジション" } : S.attrDefs.get(balanceSel.value);
     const valOf = byPos ? (uid) => playerOf(uid).pos ?? "" : (uid) => attrOf(uid, by.id);
     if (!confirm(`${ms.length}人を${teams.length}チームにランダムで振り分けます${by ? `（「${by.name}」が偏らないように）` : ""}。このチーム表の今の振り分けとスパイ登録は上書きされます。`)) return;
-    const shuffle = (xs) => {
-      for (let i = xs.length - 1; i > 0; i--) {
-        const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1);
-        [xs[i], xs[j]] = [xs[j], xs[i]];
-      }
-      return xs;
-    };
     // 属性を選んだときは、同じ値の人をまとめてから順に配る（値ごとに各チームへ均等に散らばる）
     let shuffled;
     if (by) {
@@ -4798,90 +5044,196 @@ function adminTeams({ withTitle = true } = {}) {
       for (const m of shuffle([...ms])) { const v = valOf(m.id); groups.set(v, [...(groups.get(v) ?? []), m]); }
       shuffled = [...groups.values()].sort((a, b) => b.length - a.length).flat();
     } else shuffled = shuffle([...ms]);
-    const published = !!S.sets.get(setId)?.published;
+    const set = setId, published = !!S.sets.get(set)?.published;
+    const before = membershipsOf((m) => m.setId === set).map((m) => ({ ...m }));
     const b = writeBatch(db);
-    membershipsOf((m) => m.setId === setId).forEach((m) => b.delete(D("memberships", m.id)));
+    before.forEach((m) => b.delete(D("memberships", m.id)));
     shuffled.forEach((m, i) => {
       const teamId = teams[i % teams.length].id;
-      b.set(D("memberships", `${teamId}_${m.id}`), { teamId, uid: m.id, setId, published, hidden: false });
+      b.set(D("memberships", `${teamId}_${m.id}`), { teamId, uid: m.id, setId: set, published, hidden: false });
     });
-    fire(b.commit(), "振り分けました");
+    fire(b.commit());
+    board.showUndo(`${ms.length}人を振り分けました`, () => fire(restoreTeams(set, [...new Set([...ms.map((m) => m.id), ...before.map((m) => m.uid)])], before), "元に戻しました"));
+  }
+  // 未所属の人だけを、人数の少ないチームから順に入れる（決まっている人は動かさない）
+  function fillRest() {
+    const teams = teamsInSet(setId);
+    if (!teams.length) return toast("先にチームを作ってください", true);
+    const rest = shuffle(sortedMembers().filter((m) => !S.teams.has(teamOfIn(m.id, setId))));
+    if (!rest.length) return toast("未所属の人はいません");
+    const count = new Map(teams.map((t) => [t.id, membersOfTeam(t.id).length]));
+    const to = new Map();
+    for (const m of rest) {
+      const t = teams.reduce((x, y) => (count.get(y.id) < count.get(x.id) ? y : x));
+      count.set(t.id, count.get(t.id) + 1);
+      to.set(m.id, t.id);
+    }
+    board.showUndo(`未所属の${rest.length}人を振り分けました`, assign(to));
   }
 
+  // ---- チームを作る
+  const newTeam = (name, color, order) => ({ setId, name, color, order, published: !!S.sets.get(setId)?.published });
+  function makeTeams(n) {
+    const b = writeBatch(db), t0 = Date.now();
+    for (let i = 0; i < n; i++) b.set(doc(C("teams")), newTeam(`${String.fromCharCode(65 + i)}チーム`, TEAM_COLORS[i % TEAM_COLORS.length].value, t0 + i));
+    fire(b.commit(), `${n}チームを作りました`);
+  }
+  const swatches = (cur, pick) => h("div", { class: "tb-colors", role: "radiogroup", "aria-label": "チームの色" }, TEAM_COLORS.map((c) =>
+    h("button", { type: "button", role: "radio", class: `tb-color${c.value === cur ? " on" : ""}`, style: `--c:${c.value}`, "aria-checked": String(c.value === cur), "aria-label": c.label, title: c.label, onclick: () => pick(c.value) })));
+  function openNewTeam() {
+    // まだ使っていない色を先に選んでおく
+    const used = new Set(teamsInSet(setId).map((t) => t.color));
+    let color = TEAM_COLORS.find((c) => !used.has(c.value))?.value ?? TEAM_COLORS[0].value;
+    const name = h("input", { type: "text", placeholder: "Aチーム", maxlength: "40", "aria-label": "チーム名", value: `${String.fromCharCode(65 + (used.size % 26))}チーム` });
+    const colorBox = h("div");
+    const paintColors = () => setKids(colorBox, swatches(color, (c) => { color = c; paintColors(); }));
+    paintColors();
+    pmOpen("新しいチーム", h("form", { onsubmit: (e) => {
+      e.preventDefault();
+      if (!name.value.trim()) return toast("チーム名を入れてください", true);
+      fire(addDoc(C("teams"), newTeam(name.value.trim(), color, Date.now())), "チームを作りました");
+      pmClose();
+    } }, pmLabel("名前"), name, pmLabel("色"), colorBox, h("button", { class: "btn-filled", type: "submit" }, "作成")));
+    name.select();
+  }
+
+  // ---- 人を押したときの操作
+  function personMenu(uid) {
+    const teams = teamsInSet(setId);
+    const cur = S.teams.has(teamOfIn(uid, setId)) ? teamOfIn(uid, setId) : null;
+    const t = S.teams.get(cur), real = trueTeamOf(uid, setId), isL = !!t && teamLeader(t) === uid;
+    const sid = setId, nm = memberName(uid);
+    const role = h("input", { type: "text", placeholder: "役職なし（例：会計）", maxlength: "12", "aria-label": "役職", value: roleOf(sid, uid) });
+    const saveRole = () => {
+      const v = role.value.trim();
+      if (v !== roleOf(sid, uid)) fire(updateDoc(D("teamSets", sid), { [`roles.${uid}`]: v || deleteField() }), v ? `${nm} の役職を「${v}」にしました` : `${nm} の役職をなしにしました`);
+      pmClose();
+    };
+    const spyTo = h("select", { "aria-label": "本当のチーム" }, h("option", { value: "" }, "選択"), teams.filter((x) => x.id !== cur).map((x) => h("option", { value: x.id }, x.name)));
+    pmOpen([pbAvatar(uid), h("span", null, nm), attrChips(uid)],
+      pmLabel("移動先"),
+      pmDests([...teams.map((x) => ({ id: x.id, name: x.name, color: x.color, note: `${membersOfTeam(x.id).length}人` })), { id: null, name: "未所属" }], cur, (id) => board.move([uid], id)),
+      t ? h("button", { type: "button", class: "pm-act", onclick: () => { fire(updateDoc(D("teams", t.id), { leader: isL ? null : uid }), isL ? `${leaderWord()}を外しました` : `${leaderWord()}を ${nm} にしました`); pmClose(); } },
+        "👑 ", isL ? `${leaderWord()}から外す` : `${t.name}の${leaderWord()}にする`) : null,
+      pmLabel("役職（このチーム表だけ）"),
+      h("form", { class: "pm-row", onsubmit: (e) => { e.preventDefault(); saveRole(); } }, role, h("button", { class: "pill", type: "submit" }, "保存")),
+      real ? [pmLabel("スパイ"), h("div", { class: "pm-row" }, h("span", { class: "spy-tag" }, icon("spy"), `本当は${S.teams.get(real)?.name ?? ""}`),
+        h("button", { type: "button", class: "text-btn destructive", onclick: () => { if (confirm(`${nm} のスパイ登録を解除しますか？（参加先チームの普通のメンバーになります）`)) { fire(clearSpy(uid, sid), "解除しました"); pmClose(); } } }, "解除"))]
+        : t && teams.length > 1 ? h("details", { class: "pm-spy" }, h("summary", null, icon("spy"), "スパイにする"),
+          h("p", { class: "secondary" }, `ほかの参加者には「${t.name}」の普通のメンバーとして表示されます。本人には本当のチームも表示されます。`),
+          h("div", { class: "pm-row" }, spyTo, h("button", { type: "button", class: "pill", onclick: () => {
+            if (!spyTo.value) return toast("本当のチームを選んでください", true);
+            fire(setSpy(uid, sid, cur, spyTo.value), `${nm} を ${t.name} へのスパイとして登録しました（本当は ${S.teams.get(spyTo.value)?.name}）`);
+            pmClose();
+          } }, "登録"))) : null);
+  }
+  // ---- チームの「…」を押したときの操作
+  function teamMenu(teamId) {
+    const t = S.teams.get(teamId);
+    if (!t) return;
+    const tm = membersOfTeam(teamId);
+    const leader = h("select", { "aria-label": leaderWord() }, h("option", { value: "" }, `${leaderWord()}なし`), tm.map((m) => h("option", { value: m.id }, m.name)));
+    leader.value = teamLeader(t) ?? "";
+    leader.addEventListener("change", () => fire(updateDoc(D("teams", teamId), { leader: leader.value || null }), leader.value ? `${leaderWord()}を ${memberName(leader.value)} にしました` : `${leaderWord()}を外しました`));
+    pmOpen([dot(t.color), h("span", null, t.name)],
+      pmLabel("色"), swatches(t.color, (c) => { fire(updateDoc(D("teams", teamId), { color: c }), "色を変えました"); pmClose(); }),
+      pmLabel(`👑 ${leaderWord()}`), leader,
+      h("button", { type: "button", class: "pm-act destructive", onclick: () => {
+        const cur = S.teams.get(teamId);
+        if (!confirm(`チーム「${cur?.name}」を削除しますか？所属メンバーは未所属になります。`)) return;
+        const b = writeBatch(db);
+        b.delete(D("teams", teamId));
+        membershipsOf((m) => m.teamId === teamId).forEach((m) => b.delete(D("memberships", m.id)));
+        fire(b.commit(), "削除しました");
+        pmClose();
+      } }, "このチームを削除"));
+  }
+
+  const board = peopleBoard({
+    noneLabel: "未所属",
+    zoneOf: (uid) => { const t = teamOfIn(uid, setId); return S.teams.has(t) ? t : null; },
+    onMove: (uids, to) => assign(new Map(uids.map((u) => [u, to]))),
+    onTap: personMenu,
+    chipClass: (uid) => (teamLeader(S.teams.get(teamOfIn(uid, setId))) === uid ? "lead" : ""),
+    chipSub: (uid) => {
+      const role = roleOf(setId, uid), chips = attrChips(uid);
+      return role || chips ? h("span", { class: "pb-sub" }, role ? h("span", { class: "pb-role" }, role) : null, chips) : null;
+    },
+    chipTags: (uid) => {
+      const real = trueTeamOf(uid, setId);
+      return [teamLeader(S.teams.get(teamOfIn(uid, setId))) === uid ? h("span", { class: "pb-crown", title: leaderWord() }, "👑") : null,
+        real ? h("span", { class: "spy-tag", title: `スパイ：本当は${S.teams.get(real)?.name ?? ""}` }, icon("spy"), h("span", null, S.teams.get(real)?.name ?? "")) : null];
+    },
+    column: (z) => {
+      const nm = editableInput({ class: "plain pb-name", "aria-label": "チーム名", maxlength: "40" });
+      saveOnLeave(nm, (v) => {
+        const cur = S.teams.get(z.id)?.name;
+        if (!v) { nm.force(cur ?? ""); return; }
+        if (v !== cur) fire(updateDoc(D("teams", z.id), { name: v }), "保存しました");
+      });
+      const n = h("span", { class: "pb-n" });
+      const attrSum = h("div");
+      const lineup = isFutsal() ? lineupEditor(z.id) : null; // フォーメーション（フットサル）
+      return {
+        head: h("div", { class: "pb-col-head" }, h("div", { class: "pb-col-top" }, nm, n,
+          h("button", { type: "button", class: "icon-btn pb-more", "aria-label": "色・リーダー・削除", title: "色・リーダー・削除", onclick: () => teamMenu(z.id) }, icon("more"))), attrSum),
+        foot: lineup ? h("div", { class: "lineup-wrap" }, lineup.el) : null,
+        patch(next) {
+          nm.sync(next.name);
+          n.textContent = `${next.uids.length}人`;
+          setKids(attrSum, teamAttrSummary(next.uids.map((id) => ({ id }))));
+          const t = S.teams.get(next.id);
+          if (t) lineup?.patch(t);
+        },
+      };
+    },
+  });
+  const addCard = h("button", { type: "button", class: "pb-add", onclick: openNewTeam }, icon("plus"), "チームを足す");
+  board.cols.append(addCard);
+
   const detail = h("div", null,
-    group("チーム表", [
-      field("名前", setName),
-      h("button", {
-        class: "cell cell-button",
-        onclick: () => { fire(updateDoc(D("teamSets", setId), { name: setName.value.trim() || "チーム表" }), "保存しました"); setName.saved(); },
-      }, "名前を保存"),
-      field("参加者に発表する", publish),
-    ], publishFooter),
-    h("form", {
-      onsubmit: (e) => {
-        e.preventDefault();
-        fire(addDoc(C("teams"), {
-          setId, name: name.value.trim(), color: color.value, order: Date.now(), published: !!S.sets.get(setId)?.published,
-        }), "作成しました");
-        name.value = "";
-        color.selectedIndex = (color.selectedIndex + 1) % TEAM_COLORS.length;
-        colorDot.style.setProperty("--c", color.value);
-      },
-    }, group("新しいチーム", [field("名前", name), field(h("span", { class: "team-label" }, colorDot, "色"), color),
-      h("button", { class: "cell cell-button", type: "submit" }, "チームを作成")])),
-    teamGroup,
-    h("div", { class: "group-header standalone with-action" }, "振り分け",
-      h("span", { class: "balance-wrap" }, balanceSel, h("button", { class: "text-btn", onclick: () => randomAssign() }, icon("shuffle"), "ランダム"))),
-    assignEmpty,
-    h("section", { class: "group" }, assignBody),
-    h("form", {
-      onsubmit: (e) => {
-        e.preventDefault();
-        if (!spyWho.value || !spyCover.value || !spyTrue.value) return toast("スパイ・参加先・本当のチームを選んでください", true);
-        if (spyCover.value === spyTrue.value) return toast("参加先と本当のチームが同じです", true);
-        const nm = memberName(spyWho.value);
-        fire(setSpy(spyWho.value, setId, spyCover.value, spyTrue.value),
-          `${nm} を ${S.teams.get(spyCover.value)?.name} へのスパイとして登録しました（本当は ${S.teams.get(spyTrue.value)?.name}）`);
-        spyWho.value = "";
-      },
-    }, group("スパイ", [
-      field("スパイ", spyWho),
-      field("参加先", spyCover),
-      field("本当のチーム", spyTrue),
-      h("button", { class: "cell cell-button", type: "submit" }, "スパイを登録"),
-    ], "他の参加者には、参加先チームの普通のメンバーとして表示されます。本人には本当のチームも表示されます。")),
+    h("div", { class: "tb-head" }, h("div", { class: "tb-title" }, icon("pen"), setName), h("label", { class: "tb-publish" }, publishText, publish)),
+    publishNote,
+    stats,
+    h("div", { class: "tb-tools" },
+      h("span", { class: "tb-random" }, h("button", { type: "button", class: "pill", onclick: randomAssign }, icon("shuffle"), "全員をランダム"), balanceSel),
+      h("button", { type: "button", class: "pill", onclick: fillRest }, icon("people"), "未所属だけ振り分け"),
+      board.multiBtn),
+    quick, assignEmpty, board.el,
     spyListGroup,
-    group(null, h("button", {
-      class: "cell cell-button destructive",
-      onclick: () => {
-        const set = S.sets.get(setId);
-        if (!set || !confirm(`「${set.name}」を削除しますか？\nこのチーム表のチームと振り分けもすべて消えます（ポイント履歴は残ります）。`)) return;
-        fire(deleteSet(setId), "削除しました");
-        setId = null;
-      },
-    }, "このチーム表を削除")),
+    h("button", { type: "button", class: "text-btn destructive tb-del", onclick: () => {
+      const set = S.sets.get(setId);
+      if (!set || !confirm(`「${set.name}」を削除しますか？\nこのチーム表のチームと振り分けもすべて消えます（ポイント履歴は残ります）。`)) return;
+      fire(deleteSet(setId), "削除しました");
+      setId = null;
+    } }, "このチーム表を削除"),
   );
 
-  const el = h("div", null, withTitle ? largeTitle("チーム") : null, futsalWrap, setBar, noSets, detail, attrs.el);
+  const el = h("div", { class: "team-admin" }, withTitle ? largeTitle("チーム") : null, setBar, noSets, detail, futsalWrap, attrs.el);
 
   return {
     el,
     update() {
+      if (DRAG.on) return; // カードを動かしている間は描き直さない（離したときに描き直す）
       attrs.update();
       futsalWrap.hidden = !isFutsal();
       if (isFutsal()) futsal.update();
       fillSelect(balanceSel, [...(isFutsal() ? [{ value: "__pos", label: "ポジションで均等" }] : []), ...sortedAttrDefs().filter((d) => d.options?.length).map((d) => ({ value: d.id, label: `${d.name}で均等` }))], "属性なし");
+      balanceSel.hidden = balanceSel.options.length < 2;
       const sets = sortedSets();
       if (S.sets.has(justCreated)) justCreated = null;
       if (!S.sets.has(setId) && !(justCreated && setId === justCreated)) {
         setId = sets[0]?.id ?? null;
         if (setId) setName.force(S.sets.get(setId).name);
       }
+      const s2 = `${setId}|${DATA_VER}`;
+      if (s2 === sig) return;
+      sig = s2;
       setBar.replaceChildren(
         ...sets.map((s) => h("button", {
           type: "button", role: "tab", "aria-selected": String(s.id === setId), "data-set": s.id,
           class: s.published ? "published" : null,
-          onclick: () => { setId = s.id; setName.force(s.name); scheduleRender(); },
+          onclick: () => { if (s.id === setId) return; setId = s.id; setName.force(s.name); board.reset(); scheduleRender(); },
         }, s.published ? null : icon("lock"), s.name)),
         h("button", { type: "button", class: "add", onclick: addSet }, icon("plus"), "チーム表を追加"),
       );
@@ -4892,65 +5244,31 @@ function adminTeams({ withTitle = true } = {}) {
       const set = S.sets.get(setId);
       setName.sync(set.name);
       publish.checked = !!set.published;
-      publishFooter.textContent = set.published
-        ? "発表済みです。参加者はこのチーム表のチームと顔ぶれを見られます。"
-        : "オフの間、参加者にはこのチーム表が一切見えません。振り分けが終わったらオンにしてください。";
+      publishText.textContent = set.published ? "発表中" : "非公開";
+      publishText.className = set.published ? "on" : "";
+      publishNote.textContent = set.published
+        ? "参加者にチームと顔ぶれが見えています。ここで動かすと、すぐ参加者の画面も変わります。"
+        : "参加者にはこのチーム表が一切見えません。振り分けが終わったら、右のスイッチで発表します。";
 
-      const teams = teamsInSet(setId);
-      teamGroup.hidden = teams.length === 0;
-      keyedList(teamBody, teams, (t) => {
-        const nm = editableInput({ class: "plain", "aria-label": "チーム名" });
-        const d = dot(t.color);
-        const count = h("span", { class: "cell-sub" });
-        const leader = h("select", { class: "inline-select team-leader", "aria-label": "リーダー" });
-        const memList = h("ul", { class: "team-members" });
-        const attrSum = h("div");
-        const leaderLabel = h("span", null, "👑 リーダー");
-        const lineup = lineupEditor(t.id);
-        const lineupWrap = h("div", { class: "lineup-wrap" }, lineup.el);
-        leader.addEventListener("change", () => fire(updateDoc(D("teams", t.id), { leader: leader.value || null }), leader.value ? `${leaderWord()}を ${memberName(leader.value)} にしました` : `${leaderWord()}を外しました`));
-        const el = h("div", { class: "cell team-row" },
-          d,
-          h("div", { class: "cell-main" }, nm, count, attrSum, memList, h("label", { class: "team-leader-wrap" }, leaderLabel, leader)),
-          h("button", {
-            class: "text-btn",
-            onclick: () => { fire(updateDoc(D("teams", t.id), { name: nm.value.trim() || t.name }), "保存しました"); nm.saved(); },
-          }, "保存"),
-          h("button", {
-            class: "text-btn destructive",
-            onclick: () => {
-              const cur = S.teams.get(t.id);
-              if (!confirm(`チーム「${cur?.name}」を削除しますか？所属メンバーは未所属になります。`)) return;
-              const b = writeBatch(db);
-              b.delete(D("teams", t.id));
-              membershipsOf((m) => m.teamId === t.id).forEach((m) => b.delete(D("memberships", m.id)));
-              fire(b.commit(), "削除しました");
-            },
-          }, "削除"),
-          lineupWrap, // フォーメーション（フットサル）は行の全幅を使う
-        );
-        return { el, nm, d, count, leader, memList, attrSum, leaderLabel, lineup, lineupWrap };
-      }, (row, t) => {
-        row.leaderLabel.textContent = `👑 ${leaderWord()}`;
-        row.lineupWrap.hidden = !isFutsal();
-        if (isFutsal()) row.lineup.patch(t);
-        row.d.style.setProperty("--c", t.color);
-        row.nm.sync(t.name);
-        const tm = membersOfTeam(t.id);
-        row.count.textContent = `${tm.length}人`;
-        setKids(row.attrSum, teamAttrSummary(tm));
-        // メンバーを1人ずつ改行して並べる（リーダーが先頭）
+      const teams = teamsInSet(setId), ms = sortedMembers();
+      const zones = teams.map((t) => {
         const L = teamLeader(t);
-        setKids(row.memList, [...tm].sort((a, b) => (b.id === L) - (a.id === L)).map((m) => h("li", { class: m.id === L ? "leader" : null }, m.id === L ? `👑 ${withRole(t, m)}` : withRole(t, m), attrChips(m.id))));
-        fillSelect(row.leader, tm.map((m) => ({ value: m.id, label: m.name })), `${leaderWord()}なし`);
-        if (document.activeElement !== row.leader) row.leader.value = teamLeader(t) ?? "";
+        return { id: t.id, name: t.name, color: t.color, uids: membersOfTeam(t.id).sort((a, b) => (b.id === L) - (a.id === L)).map((m) => m.id) }; // リーダーが先頭
       });
+      const none = ms.filter((m) => !S.teams.has(teamOfIn(m.id, setId))).map((m) => m.id);
+      const sizes = zones.map((z) => z.uids.length);
+      const gap = sizes.length ? Math.max(...sizes) - Math.min(...sizes) : 0;
+      setKids(stats, pbStats([
+        ["振り分け済み", ms.length - none.length, ` / ${ms.length}人`, ms.length && !none.length ? "ok" : ""],
+        ["未所属", none.length, "人", none.length ? "warn" : ""],
+        ["チーム", teams.length, "つ"],
+        ["人数の差", gap, "人", gap > 1 ? "warn" : ""],
+      ]));
+      quick.hidden = teams.length > 0;
+      if (!teams.length) setKids(quick, h("b", null, "何チームに分けますか？"), h("div", null, [2, 3, 4, 5, 6].map((n) => h("button", { type: "button", class: "pill", onclick: () => makeTeams(n) }, `${n}チーム`))), h("small", null, "名前と色はあとで変えられます。"));
+      assignEmpty.hidden = ms.length > 0;
+      board.update(zones, none);
 
-      const ms = sortedMembers();
-      // スパイ
-      fillSelect(spyWho, ms.map((m) => ({ value: m.id, label: m.name })), "選択");
-      fillSelect(spyCover, teams.map((t) => ({ value: t.id, label: t.name })), "選択");
-      fillSelect(spyTrue, teams.map((t) => ({ value: t.id, label: t.name })), "選択");
       const spies = ms.filter((m) => trueTeamOf(m.id, setId));
       spyListGroup.hidden = spies.length === 0;
       spyList.replaceChildren(...spies.map((m) => {
@@ -4962,33 +5280,6 @@ function adminTeams({ withTitle = true } = {}) {
               " → 本当は ", h("span", { class: "team-label" }, dot(real?.color), real?.name))),
           h("button", { class: "text-btn destructive", onclick: () => { if (confirm(`${m.name} のスパイ登録を解除しますか？（参加先チームの普通のメンバーになります）`)) fire(clearSpy(m.id, setId), "解除しました"); } }, "解除"));
       }));
-      assignEmpty.hidden = ms.length > 0;
-      assignBody.parentElement.hidden = ms.length === 0;
-      const options = teams.map((t) => ({ value: t.id, label: t.name }));
-      keyedList(assignBody, ms, (m) => {
-        const label = h("div", { class: "cell-main" });
-        const sel = h("select", { class: "inline-select", "aria-label": "所属チーム" });
-        sel.addEventListener("change", () => fire(assignMember(m.id, sel.dataset.set, sel.value)));
-        // 役職は手入力（空欄なら役職なし）。入力欄から離れたときに保存する
-        const role = h("input", { type: "text", class: "role-input", placeholder: "役職なし", maxlength: "12", "aria-label": "役職" });
-        role.addEventListener("change", () => {
-          const v = role.value.trim();
-          fire(updateDoc(D("teamSets", sel.dataset.set), { [`roles.${m.id}`]: v || deleteField() }), v ? `${m.name} の役職を「${v}」にしました` : `${m.name} の役職をなしにしました`);
-        });
-        return { el: h("div", { class: "cell assign-row" }, label, role, sel), label, sel, role };
-      }, (row, m) => {
-        const teamId = teamOfIn(m.id, setId);
-        const real = trueTeamOf(m.id, setId);
-        setKids(row.label, dot(S.teams.get(teamId)?.color), m.name, attrChips(m.id),
-          real ? h("span", { class: "spy-tag" }, icon("spy"), `本当は${S.teams.get(real)?.name ?? ""}`) : null);
-        if (document.activeElement !== row.role || row.sel.dataset.set !== setId) row.role.value = roleOf(setId, m.id);
-        if (document.activeElement !== row.sel || row.sel.dataset.set !== setId) {
-          row.sel.dataset.set = setId;
-          row.sel.blur();
-          fillSelect(row.sel, options, "未所属");
-          row.sel.value = teamId ?? "";
-        }
-      });
     },
   };
 }
@@ -9310,6 +9601,7 @@ function planNowCard() {
   const c = {
     el,
     paint() {
+      PLAN_CARDS.add(c); // 別の画面から戻ってきたときに、30秒ごとの描き直しへ入れ直す
       const now = nowS();
       const { list, cur, next } = planNowNext(now);
       const curLeft = cur ? planLeft(planEndAt(cur, list) - now) : "";
@@ -9995,10 +10287,12 @@ function paintAllocButtons() {
 
 function adminAllocs({ withTitle = true } = {}) {
   let kind = "room";
+  let last = null;
   const kindSeg = segmented(Object.entries(ALLOC_KINDS).map(([value, k]) => ({ value, label: k.title })), kind);
-  kindSeg.addEventListener("change", () => { kind = kindSeg.value; last = null; paint(); });
+  kindSeg.addEventListener("change", () => { kind = kindSeg.value; board.reset(); last = null; update(); });
   const publish = toggle();
-  const publishNote = h("span");
+  const publishText = h("b");
+  const publishNote = h("p", { class: "tb-note" });
   publish.addEventListener("change", () => {
     const v = publish.checked, k = ALLOC_KINDS[kind];
     if (!confirm(v ? `${k.title}を発表しますか？参加者全員に表示されます。` : `${k.title}の発表を取り消して、非公開に戻しますか？`)) { publish.checked = !v; return; }
@@ -10007,30 +10301,30 @@ function adminAllocs({ withTitle = true } = {}) {
     b.set(D("config", "allocs"), { [kind]: v }, { merge: true });
     fire(b.commit(), v ? `${k.title}を発表しました` : "非公開に戻しました");
   });
-  const name = h("input", { type: "text", class: "plain", maxlength: "40" });
-  const cap = h("input", { type: "number", class: "plain", min: "0", max: "99", inputmode: "numeric", placeholder: "決めない" });
-  const form = h("form", { onsubmit: (e) => {
-    e.preventDefault();
-    if (!name.value.trim()) return toast("名前を入れてください", true);
-    fire(addDoc(C("allocs"), { kind, name: name.value.trim(), capacity: Math.max(0, Math.min(99, Number(cap.value) || 0)), members: [], driver: null, order: Date.now(), published: !!S.allocCfg?.[kind] }), "追加しました");
-    name.value = "";
-  } }, group(null, [h("div", { class: "cell" }, name), field("定員（人）", cap)]), h("button", { class: "btn-filled", type: "submit" }, "追加する"));
-  const summary = h("div");
-  const list = h("div", { class: "stack" });
-  const tools = h("div", { class: "alloc-tools" });
-  const el = h("div", null, withTitle ? largeTitle("部屋・車") : null, h("div", { class: "alloc-kind" }, kindSeg),
-    group(null, [field("参加者に発表する", publish)], publishNote), keptFold("newAlloc", "＋ 追加する", form, false), summary, tools, list);
-  redrawOnLeave(el);
+  const capOf = (v) => Math.max(0, Math.min(99, Math.floor(Number(v)) || 0));
 
-  // 移す：元の部屋（車）から外して、新しいほうに入れる
-  const moveTo = (uid, to) => {
-    if (to?.capacity && allocCount(to) >= to.capacity && !confirm(`「${to.name}」は定員（${to.capacity}人）に達しています。それでも入れますか？`)) return;
+  // ---- 移す。to：Map(uid → 部屋・車の id。null は未割り当て)。drivers：Map(車の id → 運転する人)（元に戻すときだけ）
+  function writeAllocs(k, to, drivers = new Map()) {
     const b = writeBatch(db);
-    const from = allocOf(kind, uid);
-    if (from) b.update(D("allocs", from.id), { members: arrayRemove(uid), ...(from.driver === uid ? { driver: null } : {}) });
-    if (to) b.update(D("allocs", to.id), { members: arrayUnion(uid) });
-    fire(b.commit());
-  };
+    for (const a of sortedAllocs(k)) {
+      const has = a.members ?? [];
+      const out = has.filter((u) => to.has(u) && to.get(u) !== a.id);
+      const add = [...to].filter(([u, id]) => id === a.id && !has.includes(u)).map(([u]) => u);
+      if (out.length) b.update(D("allocs", a.id), { members: arrayRemove(...out), ...(out.includes(a.driver) ? { driver: null } : {}) });
+      if (add.length) b.update(D("allocs", a.id), { members: arrayUnion(...add) });
+      if (drivers.has(a.id)) b.update(D("allocs", a.id), { driver: drivers.get(a.id) });
+    }
+    return b.commit();
+  }
+  function assign(to, msg) {
+    const k = kind;
+    const back = new Map([...to.keys()].map((u) => [u, allocOf(k, u)?.id ?? null]));
+    const drivers = new Map(sortedAllocs(k).filter((a) => a.driver && to.has(a.driver)).map((a) => [a.id, a.driver]));
+    fire(writeAllocs(k, to), msg);
+    // 戻す先が消えていたら、その人は未割り当てにする
+    return () => fire(writeAllocs(k, new Map([...back].map(([u, id]) => [u, S.allocs.has(id) ? id : null])), drivers), "元に戻しました");
+  }
+
   // 未割り当ての人を、空きの多いところから順に入れる（並びはばらばら）
   const autoFill = () => {
     const as = sortedAllocs(kind);
@@ -10039,28 +10333,25 @@ function adminAllocs({ withTitle = true } = {}) {
     if (!rest.length) return toast("未割り当ての人はいません");
     for (let i = rest.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]]; }
     const count = new Map(as.map((a) => [a.id, allocCount(a)]));
-    const add = new Map();
-    const left = [];
+    const to = new Map();
     for (const uid of rest) {
       const open = as.filter((a) => !a.capacity || count.get(a.id) < a.capacity);
-      if (!open.length) { left.push(uid); continue; }
+      if (!open.length) break;
       // 定員があるところは空きの割合、ないところは人数の少なさで選ぶ
       const room = (a) => (a.capacity ? (a.capacity - count.get(a.id)) / a.capacity : 1 / (1 + count.get(a.id)));
       const best = open.reduce((x, y) => (room(y) > room(x) ? y : x));
       count.set(best.id, count.get(best.id) + 1);
-      add.set(best.id, [...(add.get(best.id) ?? []), uid]);
+      to.set(uid, best.id);
     }
-    if (!add.size) return toast("空きがありません（定員を増やすか、追加してください）", true);
-    const b = writeBatch(db);
-    add.forEach((uids, id) => b.update(D("allocs", id), { members: arrayUnion(...uids) }));
-    fire(b.commit(), `${rest.length - left.length}人を入れました${left.length ? `（${left.length}人は空きがなく入れられませんでした）` : ""}`);
+    if (!to.size) return toast("空きがありません（定員を増やすか、追加してください）", true);
+    const left = rest.length - to.size;
+    board.showUndo(`${to.size}人を入れました${left ? `（${left}人は空きがなく入れられませんでした）` : ""}`, assign(to));
   };
   const clearAll = () => {
-    const as = sortedAllocs(kind);
-    if (!as.length || !confirm(`${ALLOC_KINDS[kind].title}を全部外しますか？（${ALLOC_KINDS[kind].label}は残ります）`)) return;
-    const b = writeBatch(db);
-    as.forEach((a) => b.update(D("allocs", a.id), { members: [], driver: null }));
-    fire(b.commit(), "全部外しました");
+    const uids = sortedAllocs(kind).flatMap((a) => a.members ?? []);
+    if (!uids.length) return toast("まだ誰も入っていません");
+    if (!confirm(`${ALLOC_KINDS[kind].title}を全部外しますか？（${ALLOC_KINDS[kind].label}は残ります）`)) return;
+    board.showUndo("全部外しました", assign(new Map(uids.map((u) => [u, null]))));
   };
   const printAllocs = () => {
     const k = ALLOC_KINDS[kind], as = sortedAllocs(kind);
@@ -10074,67 +10365,124 @@ function adminAllocs({ withTitle = true } = {}) {
         kind === "car" ? h("p", { class: "rp-sub" }, "🚗 は運転する人") : null));
     printReport(root, k.title);
   };
-  setKids(tools,
-    h("button", { class: "pill", onclick: autoFill }, icon("shuffle"), "未割り当ての人を自動で入れる"),
-    h("button", { class: "pill", onclick: printAllocs }, icon("table"), "印刷"),
-    h("button", { class: "pill neg", onclick: clearAll }, "全部外す"));
+  // ---- 部屋・車を足す（続けて何件でも足せるように、足しても閉じない）
+  function openNew() {
+    const k = ALLOC_KINDS[kind], kd = kind;
+    const name = h("input", { type: "text", maxlength: "40", placeholder: k.sample, "aria-label": `${k.label}の名前` });
+    const cap = h("input", { type: "number", min: "0", max: "99", inputmode: "numeric", placeholder: "決めない", "aria-label": "定員（人）" });
+    pmOpen(`${k.label}を足す`, h("form", { onsubmit: (e) => {
+      e.preventDefault();
+      if (!name.value.trim()) return toast("名前を入れてください", true);
+      fire(addDoc(C("allocs"), { kind: kd, name: name.value.trim(), capacity: capOf(cap.value), members: [], driver: null, order: Date.now(), published: !!S.allocCfg?.[kd] }), `「${name.value.trim()}」を足しました`);
+      name.value = "";
+      name.focus();
+    } }, pmLabel("名前"), name, pmLabel("定員（人）"), cap, h("button", { class: "btn-filled", type: "submit" }, "足す")));
+    name.focus();
+  }
+  // ---- 「…」を押したときの操作
+  function allocMenu(id) {
+    const a = S.allocs.get(id);
+    if (!a) return;
+    const cap = h("input", { type: "number", min: "0", max: "99", inputmode: "numeric", placeholder: "決めない", "aria-label": "定員（人）", value: a.capacity || "" });
+    pmOpen([icon(ALLOC_KINDS[a.kind].icon), h("span", null, a.name)],
+      pmLabel("定員（人。空欄なら決めない）"),
+      h("form", { class: "pm-row", onsubmit: (e) => { e.preventDefault(); fire(updateDoc(D("allocs", id), { capacity: capOf(cap.value) }), "定員を保存しました"); pmClose(); } }, cap, h("button", { class: "pill", type: "submit" }, "保存")),
+      h("button", { type: "button", class: "pm-act destructive", onclick: () => {
+        if (!confirm(`「${a.name}」を削除しますか？（入っている人は未割り当てに戻ります）`)) return;
+        fire(deleteDoc(D("allocs", id)), "削除しました");
+        pmClose();
+      } }, `この${ALLOC_KINDS[a.kind].label}を削除`));
+  }
+  // ---- 人を押したときの操作
+  function personMenu(uid) {
+    const as = sortedAllocs(kind), cur = allocOf(kind, uid), drives = cur?.driver === uid;
+    pmOpen([pbAvatar(uid), h("span", null, memberName(uid))],
+      pmLabel("移動先"),
+      pmDests([...as.map((a) => ({ id: a.id, name: a.name, note: `${allocCount(a)}${a.capacity ? ` / ${a.capacity}` : ""}人` })), { id: null, name: "未割り当て" }], cur?.id ?? null, (id) => board.move([uid], id)),
+      cur && kind === "car" ? h("button", { type: "button", class: "pm-act", onclick: () => { fire(updateDoc(D("allocs", cur.id), { driver: drives ? null : uid }), drives ? "運転する人から外しました" : `運転する人を ${memberName(uid)} にしました`); pmClose(); } },
+        "🚗 ", drives ? "運転する人から外す" : `${cur.name}を運転する人にする`) : null);
+  }
 
-  const card = (a0) => {
-    let a = a0;
-    const head = h("div", { class: "alloc-head" });
-    const chips = h("div", { class: "alloc-chips" });
-    const add = h("select", { class: "inline-select", "aria-label": "人を追加" });
-    add.addEventListener("change", () => { const uid = add.value; add.value = ""; if (uid) moveTo(uid, a); });
-    const el = h("article", { class: "card alloc-card" }, head, chips, h("div", { class: "alloc-foot" }, add,
-      h("button", { class: "text-btn", onclick: () => {
-        const n = prompt("名前", a.name);
-        if (n == null || !n.trim()) return;
-        const c = prompt("定員（人）。決めない場合は 0 にしてください", String(a.capacity ?? 0));
-        if (c == null) return;
-        fire(updateDoc(D("allocs", a.id), { name: n.trim(), capacity: Math.max(0, Math.min(99, Number(c) || 0)) }), "変更しました");
-      } }, "変更"),
-      h("button", { class: "text-btn destructive", onclick: () => { if (confirm(`「${a.name}」を削除しますか？（入っている人は未割り当てに戻ります）`)) fire(deleteDoc(D("allocs", a.id)), "削除しました"); } }, "削除")));
-    return {
-      el,
-      patch(next) {
-        a = next;
-        const n = allocCount(a);
-        const over = a.capacity && n > a.capacity;
-        setKids(head, icon(ALLOC_KINDS[a.kind].icon), h("b", null, a.name),
-          h("span", { class: `alloc-n${over ? " over" : a.capacity && n === a.capacity ? " full" : ""}` }, `${n}${a.capacity ? ` / ${a.capacity}` : ""}人`));
-        const ms = (a.members ?? []).filter((u) => S.members.has(u));
-        setKids(chips, ms.length ? [...ms].sort((x, y) => byNatural(S.members.get(x)?.loginId ?? "", S.members.get(y)?.loginId ?? "")).map((u) =>
-          h("span", { class: `alloc-chip${a.kind === "car" && a.driver === u ? " driver" : ""}` },
-            a.kind === "car" ? h("button", { class: "alloc-drive", type: "button", title: a.driver === u ? "運転する人から外す" : "運転する人にする",
-              onclick: () => fire(updateDoc(D("allocs", a.id), { driver: a.driver === u ? null : u })) }, a.driver === u ? "🚗" : "○") : null,
-            memberName(u),
-            h("button", { class: "alloc-x", type: "button", "aria-label": `${memberName(u)}を外す`, onclick: () => moveTo(u, null) }, "×"))) : h("span", { class: "secondary" }, "まだいません"));
-        const free = sortedMembers().filter((m) => !allocOf(a.kind, m.id));
-        const elsewhere = sortedMembers().filter((m) => { const x = allocOf(a.kind, m.id); return x && x.id !== a.id; });
-        add.replaceChildren(h("option", { value: "" }, "＋ 人を入れる"),
-          free.length ? h("optgroup", { label: "未割り当て" }, free.map((m) => h("option", { value: m.id }, m.name))) : null,
-          elsewhere.length ? h("optgroup", { label: "ほかから移す" }, elsewhere.map((m) => h("option", { value: m.id }, `${m.name}（${allocOf(a.kind, m.id).name}）`))) : null);
-      },
-    };
-  };
-  let last = null;
-  const paint = () => {
-    const k = ALLOC_KINDS[kind];
+  const drivesNow = (uid) => kind === "car" && allocOf(kind, uid)?.driver === uid;
+  const board = peopleBoard({
+    noneLabel: "未割り当て",
+    zoneOf: (uid) => allocOf(kind, uid)?.id ?? null,
+    onMove: (uids, to) => {
+      const a = S.allocs.get(to);
+      if (a?.capacity && allocCount(a) + uids.length > a.capacity && !confirm(`「${a.name}」の定員は${a.capacity}人です（いま${allocCount(a)}人）。${uids.length}人を足すと定員を超えます。それでも入れますか？`)) return null;
+      return assign(new Map(uids.map((u) => [u, to])));
+    },
+    onTap: personMenu,
+    chipClass: (uid) => (drivesNow(uid) ? "lead" : ""),
+    chipTags: (uid) => (drivesNow(uid) ? h("span", { class: "pb-crown", title: "運転する人" }, "🚗") : null),
+    column: (z) => {
+      const nm = editableInput({ class: "plain pb-name", "aria-label": "名前", maxlength: "40" });
+      saveOnLeave(nm, (v) => {
+        const cur = S.allocs.get(z.id)?.name;
+        if (!v) { nm.force(cur ?? ""); return; }
+        if (v !== cur) fire(updateDoc(D("allocs", z.id), { name: v }), "保存しました");
+      });
+      const n = h("span", { class: "pb-n" });
+      const bar = h("i");
+      const meter = h("div", { class: "pb-meter", "aria-hidden": "true" }, bar);
+      return {
+        head: h("div", { class: "pb-col-head" }, h("div", { class: "pb-col-top" }, nm, n,
+          h("button", { type: "button", class: "icon-btn pb-more", "aria-label": "定員・削除", title: "定員・削除", onclick: () => allocMenu(z.id) }, icon("more"))), meter),
+        foot: null,
+        patch(next) {
+          const c = next.uids.length, cap = next.capacity;
+          nm.sync(next.name);
+          n.textContent = `${c}${cap ? ` / ${cap}` : ""}人`;
+          n.className = `pb-n${cap && c > cap ? " over" : cap && c === cap ? " full" : ""}`;
+          meter.hidden = !cap;
+          bar.style.width = `${cap ? Math.min(100, (c / cap) * 100) : 0}%`;
+        },
+      };
+    },
+  });
+  const addText = h("span");
+  board.cols.append(h("button", { type: "button", class: "pb-add", onclick: openNew }, icon("plus"), addText));
+
+  const stats = h("div");
+  const heading = h("div", { class: "tb-title" });
+  const el = h("div", { class: "team-admin" }, withTitle ? largeTitle("部屋・車") : null, h("div", { class: "alloc-kind" }, kindSeg),
+    h("div", { class: "tb-head" }, heading, h("label", { class: "tb-publish" }, publishText, publish)), publishNote, stats,
+    h("div", { class: "tb-tools" },
+      h("button", { type: "button", class: "pill", onclick: autoFill }, icon("shuffle"), "未割り当てを自動で入れる"),
+      board.multiBtn,
+      h("button", { type: "button", class: "pill", onclick: printAllocs }, icon("table"), "印刷"),
+      h("button", { type: "button", class: "pill neg", onclick: clearAll }, "全部外す")),
+    board.el);
+
+  function update() {
+    if (DRAG.on) return; // カードを動かしている間は描き直さない
     const key = `${kind}|${DATA_VER}`;
     if (key === last) return;
     last = key;
+    const k = ALLOC_KINDS[kind], as = sortedAllocs(kind), ms = sortedMembers();
     publish.checked = !!S.allocCfg?.[kind];
-    publishNote.textContent = publish.checked ? `発表中：参加者の「チーム」の欄に${k.title}が出ています。` : `まだ発表していません。決まったらオンにすると、参加者の「チーム」の欄に出ます。`;
-    name.placeholder = k.sample;
-    const as = sortedAllocs(kind);
-    const rest = sortedMembers().filter((m) => !allocOf(kind, m.id));
-    setKids(summary, group(null, [cell("割り当て済み", `${sortedMembers().length - rest.length} / ${sortedMembers().length}人`),
-      rest.length ? h("div", { class: "cell" }, h("div", { class: "cell-main" }, h("b", null, `未割り当て（${rest.length}人）`), h("div", { class: "cell-sub" }, rest.map((m) => m.name).join("・")))) : null]));
-    if (!as.length) { list._rows?.clear(); setKids(list, emptyState(k.icon, `${k.label}がありません`, `「＋ 追加する」で${k.label}を作ってください。`)); return; }
-    if (!list._rows?.size) list.replaceChildren();
-    keyedList(list, as, card, (row, a) => row.patch(a));
-  };
-  return { el, update() { if (!typingIn(el)) paint(); } };
+    publishText.textContent = publish.checked ? "発表中" : "非公開";
+    publishText.className = publish.checked ? "on" : "";
+    publishNote.textContent = publish.checked
+      ? `参加者の「チーム」の欄に${k.title}が出ています。ここで動かすと、すぐ参加者の画面も変わります。`
+      : "参加者にはまだ見えません。決まったら、右のスイッチで発表します。";
+    setKids(heading, icon(k.icon), h("b", { class: "tb-name" }, k.title));
+    addText.textContent = `${k.label}を足す`;
+    const num = (u) => S.members.get(u)?.loginId ?? "";
+    const zones = as.map((a) => ({ id: a.id, name: a.name, capacity: a.capacity || 0,
+      uids: (a.members ?? []).filter((u) => S.members.has(u)).sort((x, y) => (y === a.driver) - (x === a.driver) || byNatural(num(x), num(y))) }));
+    const none = ms.filter((m) => !allocOf(kind, m.id)).map((m) => m.id);
+    const seats = zones.reduce((s, z) => s + z.capacity, 0), noCap = zones.some((z) => !z.capacity);
+    const over = zones.filter((z) => z.capacity && z.uids.length > z.capacity).length;
+    setKids(stats, pbStats([
+      ["割り当て済み", ms.length - none.length, ` / ${ms.length}人`, ms.length && !none.length ? "ok" : ""],
+      ["未割り当て", none.length, "人", none.length ? "warn" : ""],
+      [k.label, as.length, kind === "room" ? "部屋" : "台"],
+      over ? ["定員オーバー", over, kind === "room" ? "部屋" : "台", "warn"] : ["定員の合計", noCap ? "–" : seats, noCap ? "" : "人", !noCap && seats < ms.length ? "warn" : ""],
+    ]));
+    board.update(zones, none);
+  }
+  return { el, update };
 }
 
 // ---------------------------------------------------------------- 添付ファイル（PDF・写真）
@@ -19997,7 +20345,7 @@ function paintVideo(force = false) {
 // スマホ：下のタブで画面を切り替える
 // PC（幅 1100px 以上）：お知らせ・チーム・ポイントを横に並べた1画面のダッシュボード。参加者と設定は小窓で開く
 
-// sheet: 小窓で開く / desktopOnly: PC の列だけ / mobileOnly: スマホのタブだけ
+// sheet: 小窓で開く / desktopOnly: PC だけ / mobileTab: スマホでは下のタブ / mobileSheet: スマホでは上のボタン（管理者の PC は、どれも左の一覧に並ぶ）
 // ---- 確定前ページ：旅行の割り当てと確定（管理者）
 const tripMemberRef = (pid, uid) => (pid === ROOT ? doc(db, "members", uid) : doc(db, "profiles", pid, "members", uid));
 async function confirmTrip(pid) {
@@ -20063,8 +20411,7 @@ const LOBBY_MEMBER_TABS = [
 const LOBBY_ADMIN_TABS = [
   { key: "home", icon: "megaphone", label: "お知らせ", view: adminAnnouncements },
   { key: "assign", icon: "flag", label: "旅行の割り当て", view: lobbyAssign },
-  { key: "side", icon: "people", label: "参加者", view: adminMembers, desktopOnly: true },
-  { key: "members", icon: "people", label: "参加者", view: adminMembers, mobileOnly: true },
+  { key: "members", icon: "people", label: "参加者", view: adminMembers },
   { key: "money", icon: "check", label: "出欠・集金", view: adminMoney, sheet: true },
   { key: "videos", icon: "play", label: "過去動画", view: adminVideos, sheet: true },
   { key: "archives", icon: "photo", label: "過去旅行資料", view: adminArchives, sheet: true },
@@ -20431,9 +20778,8 @@ const ADMIN_TABS = [
   { key: "home", icon: "megaphone", label: "お知らせ", view: adminAnnouncements },
   { key: "team", icon: "flag", label: "チーム", view: adminTeams, mobileSheet: true }, // v107 スマホは上のボタン（小窓）
   { key: "points", icon: "trophy", label: "ポイント", view: adminPoints },
-  { key: "side", icon: "note", label: "表・メモ", backLabel: "表・メモ・参加者", view: adminSide, desktopOnly: true },
-  { key: "notes", icon: "note", label: "表・メモ", view: (o = {}) => notesView({ admin: true, withTitle: o.withTitle !== false }), mobileOnly: true, mobileSheet: true },
-  { key: "members", icon: "people", label: "参加者", view: adminMembers, mobileOnly: true },
+  { key: "notes", icon: "note", label: "表・メモ", view: (o = {}) => notesView({ admin: true, withTitle: o.withTitle !== false }), mobileSheet: true },
+  { key: "members", icon: "people", label: "参加者", view: adminMembers },
   { key: "quiz", icon: "quiz", label: "クイズ・ゲーム", tabLabel: "クイズ", view: quizAndGames, sheet: true, mobileTab: true }, // v107 スマホは下のタブ
   { key: "allocs", icon: "bed", label: "部屋・車", view: adminAllocs, sheet: true },
   { key: "money", icon: "check", label: "出欠・集金", view: adminMoney, sheet: true },
@@ -20597,12 +20943,11 @@ function buildMobileShell(allTabs) {
   };
 }
 
-// 管理者の PC 画面：左にお知らせ・チーム、右半分は1つの大きな欄（ふだんは表・メモ／参加者）。
-// 上部の「ポイント」「出欠・集金」「チェック」「チャット」「設定」は、小窓ではなく右半分の欄に出す（クイズ・地図は小窓のまま）
-const DESK_SIDE_KEYS = new Set(["plan", "mission", "points", "money", "videos", "archives", "checklist", "chat", "settings", "quiz", "allocs", "map"]);
+// 参加者の PC 画面：上部のボタンのうち、小窓ではなく右の欄に出す画面
+const DESK_SIDE_KEYS = new Set(["plan", "mission", "points", "money", "videos", "archives", "checklist", "chat", "settings", "quiz", "allocs"]);
 // PC で右の欄に出している画面（位置・クイズ・チャットだけが変わったときに、そこだけ描き直すため）
 let deskSideCurrent = null; // { key, view } | null
-let deskSideOpen = null; // buildDesktopShell が設定する（右の欄に出したら true を返す）
+let deskSideOpen = null; // buildDesktopShell・buildAdminDesktop が設定する（右の欄に出したら true を返す）
 function openSheet(tab) {
   if (tab.page) return tab.page();
   if (tab.key === "allocs" && !S.isAdmin && !allocAnyShown()) return toast("部屋割り・車割りは、まだ公開されていません");
@@ -20643,36 +20988,99 @@ function paintSheet() {
   S.sheet.view.update();
 }
 
+// v121 管理者の PC 画面：左に項目の一覧、右に選んだ画面を1つだけ大きく出す（確定前ページの管理者も同じ）
+const ADMIN_NAV = [
+  ["連絡", ["home", "chat"]],
+  ["人・割り振り", ["assign", "members", "team", "allocs"]],
+  ["当日", ["quiz", "points", "map", "checklist"]],
+  ["お金・資料", ["money", "notes", "videos", "archives"]],
+  ["制作", ["video", "free"]],
+  ["", ["settings"]],
+];
+// 切り替えても作り直さない画面（書きかけのお知らせや、選んでいるチーム表が消えないように）
+const ADMIN_KEEP = new Set(["home", "assign", "members", "team", "allocs", "points", "notes"]);
+const ADMIN_WIDE = new Set(["home", "team", "allocs", "map"]); // 横幅いっぱいに使う画面
+function buildAdminDesktop(tabs) {
+  const known = new Set(ADMIN_NAV.flatMap(([, ks]) => ks));
+  const groups = [...ADMIN_NAV.map(([label, ks]) => [label, ks.map((k) => tabs.find((t) => t.key === k)).filter(Boolean)]), ["その他", tabs.filter((t) => !known.has(t.key))]].filter(([, ts]) => ts.length);
+  const title = profileSwitcher("desk-title");
+  const status = statusBar();
+  const nav = h("nav", { class: "adm-nav", "aria-label": "管理メニュー" }, groups.map(([label, ts]) => h("div", { class: "adm-group" }, label ? h("div", { class: "adm-label" }, label) : null,
+    ts.map((t) => h("button", { type: "button", class: "adm-item", "data-sheet": t.key, onclick: () => openSheet(t) }, icon(t.icon), h("span", { class: "adm-t" }, t.label))))));
+  const ask = pushBanner();
+  const heading = h("h1");
+  const body = h("div", { class: "side-view" });
+  const main = h("main", { class: "adm-main" }, h("div", { class: "desk-ask" }, ask.el), h("div", { class: "adm-page" }, heading, body));
+  const root = h("div", { class: "desk adm" },
+    h("aside", { class: "adm-side" },
+      h("div", { class: "adm-brand" }, h("img", { class: "desk-icon", src: "icon-192.png", alt: "" }), title),
+      nav,
+      h("div", { class: "adm-foot" }, status, h("div", { class: "adm-who" }, h("span", { class: "badge static" }, adminName(S.user.email)), refreshButton("desk")))),
+    main);
+  const kept = new Map();
+  let cur = null, view = null;
+  function go(t) {
+    if (cur?.key === t.key) { main.scrollTo({ top: 0, behavior: "smooth" }); return; }
+    closeSheet();
+    if (cur && !ADMIN_KEEP.has(cur.key)) view.destroy?.();
+    cur = t;
+    view = kept.get(t.key) ?? t.view({ withTitle: false });
+    if (ADMIN_KEEP.has(t.key)) kept.set(t.key, view);
+    deskSideCurrent = { key: t.key, view }; // 位置・クイズ・チャットだけが変わったときに、そこだけ描き直すため
+    if (tabs.includes(t)) S.tab = t.key;
+    heading.textContent = t.label;
+    main.dataset.page = t.key;
+    main.classList.toggle("wide", ADMIN_WIDE.has(t.key));
+    for (const b of nav.querySelectorAll(".adm-item")) {
+      const on = b.dataset.sheet === t.key;
+      b.classList.toggle("on", on);
+      if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+    }
+    body.replaceChildren(view.el);
+    vtIn(body);
+    main.scrollTop = 0;
+    scheduleRender();
+  }
+  deskSideOpen = (t) => { go(t); return true; };
+  go(tabs.find((t) => t.key === S.tab && !t.page) ?? tabs[0]);
+  return {
+    root,
+    update() {
+      title.paint();
+      paintStatus(status);
+      ask.update();
+      view.update();
+      paintSheet();
+    },
+  };
+}
+
 function buildDesktopShell(tabs) {
-  // 管理者は「ポイント」を列に並べず、上部のボタンから右半分の欄に出す
-  const wide = S.isAdmin;
-  const panels = tabs.filter((t) => !t.sheet && !t.mobileOnly && !(wide && t.key === "points"));
-  const topTabs = wide ? [...tabs.filter((t) => t.key === "points"), ...tabs.filter((t) => t.sheet)] : tabs.filter((t) => t.sheet);
+  const panels = tabs.filter((t) => !t.sheet);
+  const topTabs = tabs.filter((t) => t.sheet);
   const views = panels.map((t) => t.view());
   const title = profileSwitcher("desk-title");
   const status = statusBar();
-  const chip = S.isAdmin || inLobby() ? null : meChip();
-  const actions = h("div", { class: "desk-actions" }, S.isAdmin || inLobby() ? null : h("span", { class: "live-btns desk" }),
+  const chip = inLobby() ? null : meChip();
+  const actions = h("div", { class: "desk-actions" }, inLobby() ? null : h("span", { class: "live-btns desk" }),
     topTabs.map((t) => h("button", { class: "desk-btn", "data-sheet": t.key, onclick: () => openSheet(t) }, icon(t.icon), t.label)), refreshButton("desk"));
   const header = h("header", { class: "desk-bar" },
     h("img", { class: "desk-icon", src: "icon-192.png", alt: "" }), title,
-    S.isAdmin ? h("span", { class: "badge static" }, adminName(S.user.email)) : null,
     status, h("div", { class: "desk-right" }, chip, actions));
   const sections = views.map((v, i) => h("section", { class: "panel", "data-panel": panels[i].key }, v.el));
-  const grid = h("main", { class: `desk-grid cols-${panels.length}${wide ? " admin-wide" : ""}` }, sections);
-  // 管理者：一番右の欄（表・メモ／参加者）を、上部のボタンで選んだ画面に切り替える
-  // 参加者：右の2列（ポイント＋表・メモ）を1つの広い欄にして、そこに出す（確定前ページは一番右の欄）
+  const grid = h("main", { class: `desk-grid cols-${panels.length}` }, sections);
+  // 上部のボタンで選んだ画面は、右の2列（ポイント＋表・メモ）を1つの広い欄にして、そこに出す（確定前ページは一番右の欄）
   const sideIdx = panels.length - 1;
-  const memberWide = !S.isAdmin && panels.length >= 3 && panels.some((t) => t.key === "points");
+  const memberWide = panels.length >= 3 && panels.some((t) => t.key === "points");
   let sideTab = null, sideView = null;
   const paintSide = () => {
     const sec = sections[sideIdx];
     if (sideTab) setKids(sec, h("div", { class: "side-head" }, h("h2", null, sideTab.label),
-      h("button", { class: "text-btn", onclick: () => showInSide(null) }, `${panels[sideIdx].backLabel ?? panels[sideIdx].label}に戻る`)), h("div", { class: "side-view" }, sideView.el));
+      h("button", { class: "text-btn", onclick: () => showInSide(null) }, `${panels[sideIdx].label}に戻る`)), h("div", { class: "side-view" }, sideView.el));
     else setKids(sec, views[sideIdx].el);
     vtIn(sec);
     sec.scrollTop = 0;
-    grid.classList.toggle("member-side", !S.isAdmin && !!sideTab && memberWide);
+    grid.classList.toggle("member-side", !!sideTab && memberWide);
     root?.classList.toggle("side-money", !!sideTab && sideTab.key === "money");
     for (const b of actions.querySelectorAll(".desk-btn")) b.classList.toggle("on", b.dataset.sheet === sideTab?.key);
   };
@@ -20684,10 +21092,10 @@ function buildDesktopShell(tabs) {
     paintSide();
     scheduleRender();
   }
-  // 参加者の地図は今まで通り小窓（右の欄に出すのは管理者だけ）
-  deskSideOpen = (t) => { if (!DESK_SIDE_KEYS.has(t.key) || (t.key === "map" && !S.isAdmin)) return false; showInSide(t); return true; };
+  // 地図は小窓に出す
+  deskSideOpen = (t) => { if (!DESK_SIDE_KEYS.has(t.key)) return false; showInSide(t); return true; };
   // 参加者：受付中のアンケートと、期限内・未入金の集金を画面の一番上に出す
-  const payTop = S.isAdmin || inLobby() ? null : memberMoney({ pinned: "only" });
+  const payTop = inLobby() ? null : memberMoney({ pinned: "only" });
   const ask = pushBanner();
   let root = null;
   root = h("div", { class: "desk" }, header, h("div", { class: "desk-ask" }, ask.el), payTop ? h("div", { class: "desk-paytop" }, payTop.top) : null, grid);
@@ -20818,7 +21226,7 @@ function recvCheck() {
       const qe = S.listenErr.live;
       const quizTxt = qe ? `受け取れません：${errText(qe)}` : S.live && S.live.phase !== "off" ? `進行中（${S.live.phase}）${S.isAdmin ? "" : quizActiveForMe(S.live) ? "・あなたは解答者" : "・あなたは解答者ではない"}` : "進行中のクイズはありません";
       const clk = !CLOCK.ready ? "確認中…" : CLOCK_SKEW ? `サーバーと ${Math.round(CLOCK_SKEW / 1000)} 秒ずれています（補正して使います）` : "合っています";
-      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v120b"]];
+      const rows = [["開いているページ", `${pageName(S.pid)}${inLobby() ? "（確定前ページ）" : ""}`], ["ページの番号", S.pid ?? "-"], ["ゲームのデータ", gameTxt], ["いちばん新しいゲーム", newTxt], ["クイズ", quizTxt], ["この端末の時計", clk], ["バージョン", "v121"]];
       const s2 = JSON.stringify(rows);
       if (s2 === sig) return;
       sig = s2;
@@ -20911,8 +21319,9 @@ function render(kinds) {
     deskSideCurrent?.view.destroy?.();
     deskSideCurrent = null;
     const lobby = inLobby();
-    if (desktopQuery.matches) shell = buildDesktopShell(withoutPoints(S.isAdmin ? (lobby ? LOBBY_ADMIN_TABS : ADMIN_TABS) : (lobby ? LOBBY_MEMBER_TABS : MEMBER_TABS)));
-    else shell = S.isAdmin ? buildMobileShell(withoutPoints(lobby ? LOBBY_ADMIN_TABS : ADMIN_TABS)) : buildMemberPageShell();
+    const adminTabs = withoutPoints(lobby ? LOBBY_ADMIN_TABS : ADMIN_TABS);
+    if (desktopQuery.matches) shell = S.isAdmin ? buildAdminDesktop(adminTabs) : buildDesktopShell(withoutPoints(lobby ? LOBBY_MEMBER_TABS : MEMBER_TABS));
+    else shell = S.isAdmin ? buildMobileShell(adminTabs) : buildMemberPageShell();
     shell.noPoints = noPoints();
     $app.replaceChildren(shell.root);
     const again = reopen && reopen !== "points" ? (S.isAdmin ? (lobby ? LOBBY_ADMIN_TABS : ADMIN_TABS) : (lobby ? LOBBY_MEMBER_TABS : MEMBER_TABS)).find((t) => t.key === reopen) : null;
